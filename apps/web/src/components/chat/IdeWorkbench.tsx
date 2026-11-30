@@ -1,15 +1,34 @@
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { FileDiff, Files, GitBranch, Globe2, TerminalSquare } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { FileDiff, Files, GitBranch, Globe2, type LucideIcon, TerminalSquare } from "lucide-react";
+import { type ReactNode, useEffect } from "react";
 
 import { isElectron } from "~/env";
 import { isMacPlatform } from "~/lib/utils";
 import FileBrowserPanel from "../files/FileBrowserPanel";
 import { Button } from "../ui/button";
+import { IdeSidePanel } from "./IdeSidePanel";
 import { IdeSourceControl } from "./IdeSourceControl";
+import { type IdeSideActivity, nextIdeActivity, useIdeActivity } from "./ideWorkbenchActivity";
+import { subscribeIdeWorkbenchAction } from "./ideWorkbenchBus";
 
-export type IdeActivity = "files" | "changes" | "diff" | "terminal" | "browser";
+/** An activity-bar entry: side-bar activities switch the side bar, actions run once. */
+type IdeActivityItem =
+  | {
+      readonly kind: "side";
+      readonly id: IdeSideActivity;
+      readonly icon: LucideIcon;
+      readonly label: string;
+      readonly available: boolean;
+    }
+  | {
+      readonly kind: "action";
+      readonly id: "diff" | "terminal" | "browser";
+      readonly icon: LucideIcon;
+      readonly label: string;
+      readonly available: boolean;
+      readonly run: () => void;
+    };
 
 export function IdeWorkbench(props: {
   readonly environmentId: EnvironmentId | null;
@@ -28,103 +47,75 @@ export function IdeWorkbench(props: {
   readonly terminalAvailable: boolean;
   readonly terminal: ReactNode;
   readonly children: ReactNode;
-  readonly onStatusHost?: (node: HTMLDivElement | null, mounted: boolean) => void;
+  /** Must be stable (a state setter works): it is the status bar's ref. */
+  readonly onStatusHost?: (node: HTMLDivElement | null) => void;
 }) {
   const gt = useGT();
-  const [activity, setActivity] = useState<IdeActivity>("files");
-  // macOS traffic lights sit on top of the left edge. Drop the rail and file search below them.
+  const { onStatusHost } = props;
+  const [activity, setActivity] = useIdeActivity();
+  // macOS traffic lights sit on top of the left edge. Drop the rail and side bar below them.
   const windowChrome = isElectron && isMacPlatform(navigator.platform);
-  const showTree = activity === "files" && props.cwd !== null && props.projectName !== null;
-  const showChanges =
-    activity === "changes" &&
-    props.cwd !== null &&
-    props.environmentId !== null &&
-    props.threadId !== null;
-  const activities = [
+  const hasWorkspace = props.environmentId !== null && props.cwd !== null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to workbench requests from shortcuts and the command palette for as long as the workbench is mounted
+  useEffect(
+    () =>
+      subscribeIdeWorkbenchAction((action) => {
+        if (action.type === "show") setActivity(action.activity);
+      }),
+    [setActivity],
+  );
+
+  const items: ReadonlyArray<IdeActivityItem> = [
     {
-      id: "files" as const,
+      kind: "side",
+      id: "files",
       icon: Files,
-      label: gt("Files"),
+      label: gt("Explorer"),
       available: props.cwd !== null,
-      onClick: () => setActivity("files"),
     },
     {
-      id: "changes" as const,
+      kind: "side",
+      id: "scm",
       icon: GitBranch,
-      label: gt("Changes"),
-      available: props.cwd !== null,
-      onClick: () => setActivity("changes"),
+      label: gt("Source Control"),
+      available: hasWorkspace && props.threadId !== null,
     },
     {
-      id: "diff" as const,
+      kind: "action",
+      id: "diff",
       icon: FileDiff,
       label: gt("Diff"),
       available: props.diffAvailable,
-      onClick: () => {
-        setActivity("diff");
-        props.onAddDiff();
-      },
+      run: props.onAddDiff,
     },
     {
-      id: "terminal" as const,
+      kind: "action",
+      id: "terminal",
       icon: TerminalSquare,
       label: gt("Terminal"),
       available: props.terminalAvailable,
-      onClick: () => {
-        setActivity("files");
-        props.onToggleTerminal();
-      },
+      run: props.onToggleTerminal,
     },
     {
-      id: "browser" as const,
+      kind: "action",
+      id: "browser",
       icon: Globe2,
       label: gt("Browser"),
       available: props.browserAvailable,
-      onClick: () => {
-        setActivity("files");
-        props.onAddBrowser();
-      },
+      run: props.onAddBrowser,
     },
   ];
+  const openSide = items.find(
+    (item) => item.kind === "side" && item.id === activity && item.available,
+  );
 
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ide-workbench="">
-      <div className="flex min-h-0 min-w-0 flex-1">
-        <div
-          aria-label={gt("Workbench")}
-          className={
-            windowChrome
-              ? "flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border px-0 pt-(--workspace-topbar-height) pb-2"
-              : "flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border py-2"
-          }
-          data-ide-activity=""
-          role="toolbar"
-        >
-          {activities.map((item) => {
-            const Icon = item.icon;
-            return (
-              <Button
-                key={item.id}
-                aria-label={item.label}
-                aria-pressed={activity === item.id}
-                disabled={!item.available}
-                onClick={item.onClick}
-                size="icon-sm"
-                variant={activity === item.id ? "secondary" : "ghost"}
-              >
-                <Icon />
-              </Button>
-            );
-          })}
-        </div>
-        {showTree &&
-        props.environmentId !== null &&
-        props.cwd !== null &&
-        props.projectName !== null ? (
-          <div className="flex w-72 shrink-0 flex-col border-r border-border" data-ide-file-tree="">
-            {windowChrome ? (
-              <div aria-hidden className="h-(--workspace-topbar-height) shrink-0" />
-            ) : null}
+  const sidePanel = (() => {
+    if (!openSide || props.environmentId === null || props.cwd === null) return null;
+    switch (openSide.id) {
+      case "files":
+        return props.projectName === null ? null : (
+          <IdeSidePanel dataAttribute="data-ide-file-tree" windowChrome={windowChrome}>
             <FileBrowserPanel
               answersPanelFind={props.selectedPath === null}
               cwd={props.cwd}
@@ -135,16 +126,11 @@ export function IdeWorkbench(props: {
               selectedPathRevealId={0}
               workspaceMutationId={props.workspaceMutationId}
             />
-          </div>
-        ) : null}
-        {showChanges &&
-        props.environmentId !== null &&
-        props.cwd !== null &&
-        props.threadId !== null ? (
-          <div className="flex w-80 shrink-0 flex-col border-r border-border" data-ide-changes="">
-            {windowChrome ? (
-              <div aria-hidden className="h-(--workspace-topbar-height) shrink-0" />
-            ) : null}
+          </IdeSidePanel>
+        );
+      case "scm":
+        return props.threadId === null ? null : (
+          <IdeSidePanel dataAttribute="data-ide-changes" windowChrome={windowChrome}>
             <IdeSourceControl
               cwd={props.cwd}
               environmentId={props.environmentId}
@@ -152,8 +138,54 @@ export function IdeWorkbench(props: {
               {...(props.projectId ? { projectId: props.projectId } : {})}
               threadId={props.threadId}
             />
-          </div>
-        ) : null}
+          </IdeSidePanel>
+        );
+      default:
+        return null;
+    }
+  })();
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ide-workbench="">
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div
+          aria-label={gt("Workbench")}
+          aria-orientation="vertical"
+          className={
+            windowChrome
+              ? "flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border px-0 pt-(--workspace-topbar-height) pb-2"
+              : "flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border py-2"
+          }
+          data-ide-activity=""
+          role="toolbar"
+        >
+          {items.map((item) => {
+            const Icon = item.icon;
+            const pressed = item.kind === "side" && openSide?.id === item.id;
+            return (
+              <Button
+                key={item.id}
+                aria-label={item.label}
+                {...(item.kind === "side" ? { "aria-pressed": pressed } : {})}
+                data-ide-activity-item={item.id}
+                disabled={!item.available}
+                onClick={() => {
+                  if (item.kind === "action") {
+                    item.run();
+                    return;
+                  }
+                  setActivity((current) => nextIdeActivity(current, item.id));
+                }}
+                size="icon-sm"
+                title={item.label}
+                variant={pressed ? "secondary" : "ghost"}
+              >
+                <Icon />
+              </Button>
+            );
+          })}
+        </div>
+        {sidePanel}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ide-editor="">
             {props.children}
@@ -164,7 +196,7 @@ export function IdeWorkbench(props: {
         </div>
       </div>
       <div
-        ref={(node) => props.onStatusHost?.(node, node !== null)}
+        ref={onStatusHost}
         className="flex h-8 min-h-8 shrink-0 items-center overflow-x-auto border-t border-border bg-background"
         data-ide-status-bar=""
       />

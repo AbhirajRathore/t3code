@@ -3,6 +3,7 @@ import { useGT } from "gt-react";
 import { useState } from "react";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 
+import { randomUUID } from "~/lib/utils";
 import { reviewEnvironment } from "~/state/review";
 import { useEnvironmentQuery } from "~/state/query";
 import { useGitStackedAction } from "~/state/sourceControlActions";
@@ -50,7 +51,7 @@ export function IdeSourceControl(props: {
     setPending(true);
     setCommitError(null);
     const result = await commit.run({
-      actionId: crypto.randomUUID(),
+      actionId: randomUUID(),
       action: "commit",
       commitMessage,
       threadId: props.threadId,

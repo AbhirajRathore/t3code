@@ -794,10 +794,9 @@ export default function ChatView(props: ChatViewProps) {
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+  // The setter doubles as the status bar's ref: it is stable, so React attaches it once
+  // instead of detaching and re-attaching (and re-rendering ChatView) on every render.
   const [ideStatusHost, setIdeStatusHost] = useState<HTMLDivElement | null>(null);
-  const onIdeStatusHost = (node: HTMLDivElement | null, _mounted: boolean) => {
-    setIdeStatusHost((current) => (current === node ? current : node));
-  };
   const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
     useState<TerminalLaunchContext | null>(null);
@@ -4409,7 +4408,7 @@ export default function ChatView(props: ChatViewProps) {
           {...(activeProject?.id ? { projectId: activeProject.id } : {})}
           threadId={activeThread.id}
           selectedPath={selectedEditorPath}
-          onStatusHost={onIdeStatusHost}
+          onStatusHost={setIdeStatusHost}
           terminal={terminalDrawers}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           workspaceMutationId={workspaceMutationId}
