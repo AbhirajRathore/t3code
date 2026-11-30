@@ -380,6 +380,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "workspace-layout",
+    title: msg("Layout"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("ide editor files terminal diff workbench dock threads composer model servers"),
+    ],
+  },
+  {
     id: "chat-width",
     title: msg("Chat width"),
     to: "/settings/appearance",

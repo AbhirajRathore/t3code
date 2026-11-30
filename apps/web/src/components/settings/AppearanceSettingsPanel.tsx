@@ -39,6 +39,11 @@ import { PanelAnimationsPreview } from "./PanelAnimationsPreview";
 import { TypographySection } from "./TypographySettings";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
+import {
+  DEFAULT_WORKSPACE_LAYOUT_MODE,
+  useWorkspaceLayoutMode,
+  type WorkspaceLayoutMode,
+} from "../../workspaceLayoutMode";
 
 const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, string> = {
   artwork: msg("Artwork"),
@@ -88,6 +93,11 @@ const HTML_PREVIEW_WIDTH_LABELS: Record<HtmlPreviewWidth, string> = {
   full: CHAT_WIDTH_LABELS.full,
 };
 
+const WORKSPACE_LAYOUT_LABELS: Record<WorkspaceLayoutMode, string> = {
+  chat: msg("Chat", { $context: "workspace layout with the thread in the center" }),
+  ide: msg("IDE", { $context: "workspace layout with the editor on the left" }),
+};
+
 const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string> = {
   label: msg("Word", { $context: "show effort as a word" }),
   bars: msg("Bars", { $context: "show effort as bars" }),
@@ -111,6 +121,7 @@ export function AppearanceSettingsPanel() {
   const [isImportThemeOpen, setIsImportThemeOpen] = useState(false);
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const [workspaceLayoutMode, setWorkspaceLayoutMode] = useWorkspaceLayoutMode();
   const environmentStageLabel = useEnvironmentStageLabel();
   const environmentStageVariant = resolveSidebarStageBackdropVariant(environmentStageLabel);
   const environmentIdentificationOptionList =
@@ -176,6 +187,38 @@ export function AppearanceSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="appearance-interface" title={gt("Interface")}>
+        <SettingsRow
+          {...searchableSetting("workspace-layout")}
+          description={gt(
+            "Put the editor, files, and terminal on the left, and threads, the composer, and servers on the right.",
+          )}
+          resetAction={
+            workspaceLayoutMode !== DEFAULT_WORKSPACE_LAYOUT_MODE ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset layout to default")}
+                onClick={() => setWorkspaceLayoutMode(DEFAULT_WORKSPACE_LAYOUT_MODE)}
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-40">
+              <Select
+                value={workspaceLayoutMode}
+                onValueChange={(value) => {
+                  if (value === "chat" || value === "ide") setWorkspaceLayoutMode(value);
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt("Layout")}>
+                  <SelectValue>{m(WORKSPACE_LAYOUT_LABELS[workspaceLayoutMode])}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="chat">{gt("Chat (default)")}</SelectItem>
+                  <SelectItem value="ide">{m(WORKSPACE_LAYOUT_LABELS.ide)}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
         <SettingsRow
           {...searchableSetting("setting-appearance-contrast")}
           description={gt("Adjust the contrast of colors and borders across the interface.")}

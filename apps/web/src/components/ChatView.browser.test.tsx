@@ -56,6 +56,12 @@ import {
   threadWithQuestion,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
+import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
+import {
+  DEFAULT_WORKSPACE_LAYOUT_MODE,
+  WORKSPACE_LAYOUT_STORAGE_KEY,
+  WorkspaceLayoutMode,
+} from "~/workspaceLayoutMode";
 import { act, fakeTimers, render } from "../../test/render";
 
 const PNG = Uint8Array.from(
@@ -1493,4 +1499,71 @@ it("picking /clear while editing a queued message does not arm a fresh session",
   await expect
     .element(page.getByText("Your next message starts a fresh session"))
     .not.toBeInTheDocument();
+});
+
+it("puts files on the left and the composer on the right in IDE layout", async () => {
+  await page.viewport(1280, 800);
+  writeLocalStorageValue(
+    WORKSPACE_LAYOUT_STORAGE_KEY,
+    "ide",
+    DEFAULT_WORKSPACE_LAYOUT_MODE,
+    WorkspaceLayoutMode,
+  );
+  try {
+    const thread = threadWithHistory("thread-ide-layout", 1);
+    using _environment = installFakeEnvironment([thread]);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+
+    await vi.waitFor(() => {
+      const tree = document.querySelector("[data-ide-file-tree]");
+      const dock = document.querySelector("[data-ide-agent-dock]");
+      expect(tree).toBeTruthy();
+      expect(dock).toBeTruthy();
+      expect(tree!.compareDocumentPosition(dock!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(dock!.querySelector("[data-testid=composer-editor]")).toBeTruthy();
+      expect(dock!.querySelector("[data-chat-provider-model-picker-label]")).toBeTruthy();
+      expect(dock!.querySelector("[data-ide-server]")).toBeTruthy();
+      expect(dock!.querySelector("[data-ide-thread-list]")).toBeTruthy();
+    });
+
+    await page.getByRole("button", { name: "Maximize panel", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector("[data-ide-agent-dock]")?.getAttribute("data-ide-agent-dock-hidden"),
+      ).toBe("true");
+    });
+    await page.getByRole("button", { name: "Restore panel size", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector("[data-ide-agent-dock]")?.getAttribute("data-ide-agent-dock-hidden"),
+      ).toBe("false");
+    });
+
+    await page.getByRole("button", { name: "Toggle main sidebar", exact: true }).first().click();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-ide-thread-list]")).toBeNull();
+    });
+
+    await page.viewport(800, 700);
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-workspace-layout=chat]")).toBeTruthy();
+      expect(document.querySelector("[data-ide-workbench]")).toBeNull();
+    });
+  } finally {
+    writeLocalStorageValue(
+      WORKSPACE_LAYOUT_STORAGE_KEY,
+      DEFAULT_WORKSPACE_LAYOUT_MODE,
+      DEFAULT_WORKSPACE_LAYOUT_MODE,
+      WorkspaceLayoutMode,
+    );
+  }
 });

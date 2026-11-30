@@ -18,7 +18,7 @@ import { cn } from "~/lib/utils";
 
 import { RightPanelResizeHandle } from "./RightPanelResizeHandle";
 
-export type PreviewPanelMode = "inline" | "sheet" | "sidebar" | "embedded";
+export type PreviewPanelMode = "inline" | "sheet" | "sidebar" | "embedded" | "fill";
 
 interface PreviewPanelShellProps {
   workspaceArea?: boolean;
@@ -72,6 +72,7 @@ function PreviewPanelShellFrame(
   const gt = useGT();
   const panelArea = workspaceAreaProps("panel", 4, props.workspaceLabel ?? gt("Workspace panel"));
   const isInline = props.mode === "inline";
+  const isFill = props.mode === "fill";
   const collapsible = isInline && props.open !== undefined;
   const open = props.open ?? true;
   const maximized = props.maximized ?? false;
@@ -162,12 +163,14 @@ function PreviewPanelShellFrame(
       onMouseUp={props.onMouseUp}
       className={cn(
         "relative flex h-full min-h-0 min-w-0 max-w-full flex-col self-stretch bg-background",
-        isInline
-          ? maximized
-            ? // Maximizing meets the sidebar border or window edge; omit the duplicate border.
-              "flex-1"
-            : "shrink-0 border-l border-border"
-          : "w-full",
+        isFill
+          ? "h-full min-h-0 w-full flex-1"
+          : isInline
+            ? maximized
+              ? // Maximizing meets the sidebar border or window edge; omit the duplicate border.
+                "flex-1"
+              : "shrink-0 border-l border-border"
+            : "w-full",
         collapsible &&
           "[[data-panel-animations=true]_&]:transition-[width] [[data-panel-animations=true]_&]:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:ease-out",
         collapsible && open && "[[data-panel-animations=true]_&]:starting:w-0!",
