@@ -295,6 +295,10 @@ export function IdeWorkbench(props: {
                     item.run();
                     return;
                   }
+                  // Opening Search puts the cursor in its box, as VS Code does.
+                  if (item.id === "search" && openSide?.id !== "search") {
+                    setSearchFocusRequest((current) => current + 1);
+                  }
                   setActivity((current) => nextIdeActivity(current, item.id));
                 }}
                 size="icon-sm"

@@ -78,7 +78,7 @@ export function BlameView(props: {
               className={range && lineNumber > 1 ? "flex border-t border-border/60" : "flex"}
               role="row"
             >
-              <div className="w-72 shrink-0 truncate px-2 text-muted-foreground" role="cell">
+              <div className="w-60 shrink-0 truncate px-2 text-muted-foreground" role="cell">
                 {commit ? (
                   <button
                     className="w-full truncate text-left font-sans hover:text-foreground disabled:cursor-default disabled:hover:text-muted-foreground"

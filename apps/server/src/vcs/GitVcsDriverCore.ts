@@ -5503,7 +5503,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const followedSkip = history && input.path && input.skip ? input.skip : null;
     const result = yield* executeGit(
       "GitVcsDriver.getReviewBranchCommits",
-      cwd,
+      // A file path is relative to the folder the client works in, which may sit below the root.
+      history && input.path ? input.cwd : cwd,
       [
         "log",
         "-z",

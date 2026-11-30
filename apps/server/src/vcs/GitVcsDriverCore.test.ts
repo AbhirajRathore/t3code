@@ -3834,6 +3834,27 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("reads a file's history from a project folder below the repository root", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* writeTextFile(cwd, "apps/server/main.ts", "export {};\n");
+        yield* git(cwd, ["add", "apps/server/main.ts"]);
+        yield* git(cwd, ["commit", "-m", "add server main"]);
+
+        const history = yield* driver.getReviewBranchCommits({
+          cwd: `${cwd}/apps/server`,
+          scope: "history",
+          path: "main.ts",
+        });
+        assert.deepStrictEqual(
+          history.commits.map((commit) => commit.subject),
+          ["add server main"],
+        );
+      }),
+    );
+
     it.effect("blames committed lines and marks uncommitted ones", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
