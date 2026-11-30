@@ -61,7 +61,10 @@ export function BlameView(props: {
 
   const openCommit = (commit: ReviewBlameCommit) => {
     if (commit.uncommitted) return;
-    useDiffPanelStore.getState().selectCommit(props.threadRef, commit.sha, props.path);
+    // The diff names the file from the repository root, by its name in that commit.
+    useDiffPanelStore
+      .getState()
+      .selectCommit(props.threadRef, commit.sha, commit.path ?? props.path);
     useRightPanelStore.getState().open(props.threadRef, "diff");
   };
 

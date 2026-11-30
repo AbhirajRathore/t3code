@@ -23,6 +23,7 @@ import {
   composeResolution,
   hasConflictMarkers,
   parseConflictMarkers,
+  restoreLineEndings,
 } from "./conflictMarkers";
 
 /** Resolves one conflicted file: pick a side per conflict, edit the result, mark it resolved. */
@@ -117,6 +118,39 @@ export function ConflictResolver(props: {
       >
         {gt("Delete file")}
       </Button>,
+    );
+  }
+
+  // Both sides exist but the working file is gone or unreadable: an empty result would drop both.
+  if (data.current === null && data.ours !== null && data.theirs !== null) {
+    const { ours, theirs } = data;
+    return frame(
+      <p className="text-sm text-muted-foreground">
+        {gt("The working copy of this file is missing or could not be read.")}
+      </p>,
+      <>
+        <Button
+          disabled={pending}
+          onClick={() => void submit({ _tag: "delete" })}
+          variant="destructive-outline"
+        >
+          {gt("Delete file")}
+        </Button>
+        <Button
+          disabled={pending}
+          onClick={() => void submit({ _tag: "contents", contents: theirs })}
+          variant="outline"
+        >
+          {gt("Keep incoming")}
+        </Button>
+        <Button
+          disabled={pending}
+          onClick={() => void submit({ _tag: "contents", contents: ours })}
+          variant="outline"
+        >
+          {gt("Keep current")}
+        </Button>
+      </>,
     );
   }
 
@@ -222,7 +256,13 @@ export function ConflictResolver(props: {
       ) : null}
       <Button
         disabled={pending || unresolved}
-        onClick={() => void submit({ _tag: "contents", contents: result })}
+        onClick={() =>
+          void submit({
+            _tag: "contents",
+            contents:
+              editedResult === null ? result : restoreLineEndings(editedResult, data.current ?? ""),
+          })
+        }
       >
         {gt("Mark resolved")}
       </Button>

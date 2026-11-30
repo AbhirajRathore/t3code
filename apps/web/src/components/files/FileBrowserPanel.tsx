@@ -737,9 +737,11 @@ export default function FileBrowserPanel({
       onKeyDown={(event) => {
         stopFollowingReveal();
         const isModPressed = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+        // The inline rename box lives in the tree's shadow root, where `target` is the tree host.
+        const origin = event.nativeEvent.composedPath()[0];
         const typing =
-          event.target instanceof HTMLElement &&
-          (event.target.isContentEditable || event.target.closest("input, textarea") !== null);
+          origin instanceof HTMLElement &&
+          (origin.isContentEditable || origin.closest("input, textarea") !== null);
         // Delete, or Mod+Backspace as in Finder and VS Code, removes the selected rows.
         if (
           entryActions.enabled &&

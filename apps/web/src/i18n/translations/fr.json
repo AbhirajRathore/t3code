@@ -13380,5 +13380,8 @@
   "d344c44ed517b868": "Blame affiche les {count} premières lignes de ce fichier.",
   "3b9791c17c0f3d2b": "Ouvrir l'historique du fichier",
   "3c06c333d982adec": "Masquer blame",
-  "a006964477bc6930": "Afficher blame"
+  "a006964477bc6930": "Afficher blame",
+  "234de3652d75565a": "La copie de travail de ce fichier est introuvable ou n'a pas pu être lue.",
+  "ec83aee4b050de58": "Conserver l'entrante",
+  "0a439ed2bc5d75fd": "Conserver l'actuelle"
 }

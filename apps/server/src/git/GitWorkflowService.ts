@@ -33,6 +33,7 @@ import { trimAsciiWhitespace } from "@t3tools/contracts";
 import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 export class GitWorkflowService extends Context.Service<
@@ -201,6 +202,7 @@ export const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitManager = yield* GitManager.GitManager;
   const fileSystem = yield* FileSystem.FileSystem;
+  const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
@@ -245,6 +247,25 @@ export const make = Effect.gen(function* () {
     );
     return handle;
   });
+
+  // Conflict edits write files and run Git there, so cwd must be a project, tracked folder or worktree.
+  const ensureWorkspaceGitCommand = Effect.fn("GitWorkflowService.ensureWorkspaceGitCommand")(
+    function* (operation: string, cwd: string) {
+      yield* knownWorkspaces.assertContains(cwd).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GitCommandError({
+              operation,
+              command: "vcs-route",
+              cwd,
+              detail: "This folder is not an open project, tracked folder, or worktree.",
+              cause,
+            }),
+        ),
+      );
+      return yield* ensureGitCommand(operation, cwd);
+    },
+  );
 
   const detectGitRepositoryForStatus = Effect.fn("GitWorkflowService.detectGitRepositoryForStatus")(
     function* (operation: string, cwd: string) {
@@ -430,22 +451,22 @@ export const make = Effect.gen(function* () {
       );
     }),
     readConflict: Effect.fn("GitWorkflowService.readConflict")(function (input) {
-      return ensureGitCommand("GitWorkflowService.readConflict", input.cwd).pipe(
+      return ensureWorkspaceGitCommand("GitWorkflowService.readConflict", input.cwd).pipe(
         Effect.andThen(git.readConflict(input)),
       );
     }),
     resolveConflict: Effect.fn("GitWorkflowService.resolveConflict")(function (input) {
-      return ensureGitCommand("GitWorkflowService.resolveConflict", input.cwd).pipe(
+      return ensureWorkspaceGitCommand("GitWorkflowService.resolveConflict", input.cwd).pipe(
         Effect.andThen(git.resolveConflict(input)),
       );
     }),
     continueOperation: Effect.fn("GitWorkflowService.continueOperation")(function (cwd) {
-      return ensureGitCommand("GitWorkflowService.continueOperation", cwd).pipe(
+      return ensureWorkspaceGitCommand("GitWorkflowService.continueOperation", cwd).pipe(
         Effect.andThen(git.continueOperation(cwd)),
       );
     }),
     abortOperation: Effect.fn("GitWorkflowService.abortOperation")(function (cwd) {
-      return ensureGitCommand("GitWorkflowService.abortOperation", cwd).pipe(
+      return ensureWorkspaceGitCommand("GitWorkflowService.abortOperation", cwd).pipe(
         Effect.andThen(git.abortOperation(cwd)),
       );
     }),

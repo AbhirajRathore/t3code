@@ -22,7 +22,7 @@ import { projectEnvironment } from "~/state/projects";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { flushFileSaveSession } from "./fileSaveSessions";
+import { moveFileSaveSessions } from "./fileSaveSessions";
 
 /** Turns on New File, New Folder, Rename, and Delete in a file tree. */
 export interface WorkspaceEntryActionsConfig {
@@ -96,20 +96,29 @@ export function useWorkspaceEntryActions(input: {
 
   const rename = async (fromPath: string, toPath: string): Promise<boolean> => {
     if (!enabled || fromPath === toPath) return false;
-    // An unsaved edit would otherwise be written to the old path after the move.
-    flushFileSaveSession({
+    const title = gt("Could not rename {name}", { name: baseName(fromPath) });
+    // A write to a file being moved would recreate it at the old path.
+    const move = await moveFileSaveSessions({
       environmentId: input.environmentId,
       cwd: input.cwd,
       relativePath: fromPath,
     });
+    if (move === null) {
+      toastManager.add({ type: "error", title, description: gt("Could not save file") });
+      changed();
+      return false;
+    }
     const result = await renameEntry({
       environmentId: input.environmentId,
       input: { cwd: input.cwd, fromPath, toPath },
     });
-    if (!succeeded(gt("Could not rename {name}", { name: baseName(fromPath) }), result)) {
+    if (!succeeded(title, result)) {
+      move.finish(null);
       changed();
       return false;
     }
+    // Before the tabs move, so the new path's editor finds edits made during the rename.
+    move.finish(toPath);
     if (threadRef !== null) {
       useRightPanelStore.getState().renameFileSurfaces(threadRef, fromPath, toPath);
     }

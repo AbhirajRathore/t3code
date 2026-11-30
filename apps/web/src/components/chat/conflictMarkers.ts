@@ -113,3 +113,13 @@ export function composeResolution(
 export function hasConflictMarkers(text: string): boolean {
   return parseConflictMarkers(text).some((segment) => segment.kind === "conflict");
 }
+
+/**
+ * A textarea hands back every line ending as LF. Gives the edited text the line ending most of the
+ * original's lines use, so editing a CRLF file does not rewrite every line.
+ */
+export function restoreLineEndings(edited: string, original: string): string {
+  const crlf = original.match(/\r\n/g)?.length ?? 0;
+  const lf = (original.match(/\n/g)?.length ?? 0) - crlf;
+  return crlf > lf ? edited.replace(/\r?\n/g, "\r\n") : edited;
+}

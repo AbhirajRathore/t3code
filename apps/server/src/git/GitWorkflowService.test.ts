@@ -12,6 +12,7 @@ import * as GitManager from "./GitManager.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowService", (it) => {
   it.effect("finds a name among the refs of every namespace", () =>
@@ -44,6 +45,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
             }),
           ),
           Layer.provide(Layer.mock(GitManager.GitManager)({})),
+          Layer.provide(Layer.mock(KnownWorkspaces.KnownWorkspaces)({})),
           Layer.provideMerge(GitVcsDriver.layer),
           Layer.provideMerge(VcsProcess.layer),
           Layer.provideMerge(
@@ -52,6 +54,60 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
             ),
           ),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("refuses conflict commands outside a known workspace before running Git", () =>
+    Effect.gen(function* () {
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const cwd = "/somewhere/else";
+      const refused = yield* Effect.all([
+        Effect.flip(workflow.readConflict({ cwd, path: ".env" })),
+        Effect.flip(
+          workflow.resolveConflict({
+            cwd,
+            path: ".git/config",
+            resolution: { _tag: "contents", contents: "" },
+          }),
+        ),
+        Effect.flip(workflow.continueOperation(cwd)),
+        Effect.flip(workflow.abortOperation(cwd)),
+      ]);
+      assert.deepEqual(
+        refused.map((error) => [error._tag, error.operation]),
+        [
+          ["GitCommandError", "GitWorkflowService.readConflict"],
+          ["GitCommandError", "GitWorkflowService.resolveConflict"],
+          ["GitCommandError", "GitWorkflowService.continueOperation"],
+          ["GitCommandError", "GitWorkflowService.abortOperation"],
+        ],
+      );
+    }).pipe(
+      Effect.provide(
+        GitWorkflowService.layer.pipe(
+          Layer.provide(
+            Layer.mock(KnownWorkspaces.KnownWorkspaces)({
+              assertContains: (cwd) =>
+                Effect.fail(new KnownWorkspaces.UnknownWorkspaceError({ cwd })),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+              resolve: () => Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
+            }),
+          ),
+          Layer.provide(Layer.mock(GitManager.GitManager)({})),
+          Layer.provide(
+            Layer.mock(GitVcsDriver.GitVcsDriver)({
+              readConflict: (input) => Effect.die(`read a conflict in ${input.cwd}`),
+              resolveConflict: (input) => Effect.die(`resolved a conflict in ${input.cwd}`),
+              continueOperation: (cwd) => Effect.die(`continued in ${cwd}`),
+              abortOperation: (cwd) => Effect.die(`aborted in ${cwd}`),
+            }),
+          ),
+          Layer.provide(NodeServices.layer),
         ),
       ),
     ),
@@ -70,6 +126,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         GitWorkflowService.layer.pipe(
           Layer.provide(Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({})),
           Layer.provide(Layer.mock(GitManager.GitManager)({})),
+          Layer.provide(Layer.mock(KnownWorkspaces.KnownWorkspaces)({})),
           Layer.provide(
             Layer.mock(GitVcsDriver.GitVcsDriver)({
               execute: (input) => Effect.die(`spawned Git in ${input.cwd}`),

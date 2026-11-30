@@ -13388,5 +13388,8 @@
   "d344c44ed517b868": "Blame shows the first {count} lines of this file.",
   "3b9791c17c0f3d2b": "Open file history",
   "3c06c333d982adec": "Hide blame",
-  "a006964477bc6930": "Show blame"
+  "a006964477bc6930": "Show blame",
+  "234de3652d75565a": "The working copy of this file is missing or could not be read.",
+  "ec83aee4b050de58": "Keep incoming",
+  "0a439ed2bc5d75fd": "Keep current"
 }

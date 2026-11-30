@@ -13380,5 +13380,8 @@
   "d344c44ed517b868": "Blame zeigt die ersten {count} Zeilen dieser Datei.",
   "3b9791c17c0f3d2b": "Dateiverlauf öffnen",
   "3c06c333d982adec": "Blame ausblenden",
-  "a006964477bc6930": "Blame anzeigen"
+  "a006964477bc6930": "Blame anzeigen",
+  "234de3652d75565a": "Die Arbeitskopie dieser Datei fehlt oder konnte nicht gelesen werden.",
+  "ec83aee4b050de58": "Eingehende behalten",
+  "0a439ed2bc5d75fd": "Aktuelle behalten"
 }

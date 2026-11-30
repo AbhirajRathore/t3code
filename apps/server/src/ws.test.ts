@@ -9,6 +9,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
@@ -2263,6 +2264,99 @@ it.effect("a git action that fails partway still refreshes the repository status
     const exit = yield* Queue.take(exits);
     assert.deepEqual(Exit.isFailure(exit) ? Cause.squash(exit.cause) : exit, failure);
     assert.equal(yield* Deferred.await(refreshed), "/repo");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
+);
+
+it.effect("a failed delete or rename names the path that failed, not the first one asked for", () =>
+  Effect.gen(function* () {
+    const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(WorkspaceFileSystem.WorkspaceFileSystem)({
+        deleteEntries: (input) =>
+          Effect.fail(
+            new WorkspaceFileSystem.WorkspaceEntryMissingError({
+              workspaceRoot: input.cwd,
+              relativePath: "b.md",
+              resolvedPath: "/repo/b.md",
+            }),
+          ),
+        renameEntry: (input) =>
+          Effect.fail(
+            new WorkspaceFileSystem.WorkspaceEntryExistsError({
+              workspaceRoot: input.cwd,
+              relativePath: input.toPath,
+              resolvedPath: `/repo/${input.toPath}`,
+            }),
+          ),
+      }),
+      Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) =>
+        response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("files-test"),
+            subject: "files-test",
+            method: "browser-session-cookie",
+            scopes: [AuthFilesystemWriteScope],
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(services),
+          Layer.merge(RpcAuthorization.layer([AuthFilesystemWriteScope])),
+        ),
+      ),
+    );
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("delete"),
+      tag: WS_METHODS.projectsDeleteEntries,
+      payload: { cwd: "/repo", paths: ["a.md", "b.md"], mode: "permanent" },
+      headers: Headers.empty,
+    });
+    const deleteExit = yield* Queue.take(exits);
+    assert.include(Exit.isFailure(deleteExit) ? Cause.squash(deleteExit.cause) : deleteExit, {
+      relativePath: "b.md",
+      message: "'b.md' does not exist.",
+    });
+
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("rename"),
+      tag: WS_METHODS.projectsRenameEntry,
+      payload: { cwd: "/repo", fromPath: "a.md", toPath: "taken.md" },
+      headers: Headers.empty,
+    });
+    const renameExit = yield* Queue.take(exits);
+    assert.include(Exit.isFailure(renameExit) ? Cause.squash(renameExit.cause) : renameExit, {
+      relativePath: "taken.md",
+      message: "'taken.md' already exists.",
+    });
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

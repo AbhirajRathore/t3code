@@ -13380,5 +13380,8 @@
   "d344c44ed517b868": "O blame mostra as primeiras {count} linhas deste arquivo.",
   "3b9791c17c0f3d2b": "Abrir histórico do arquivo",
   "3c06c333d982adec": "Ocultar blame",
-  "a006964477bc6930": "Mostrar blame"
+  "a006964477bc6930": "Mostrar blame",
+  "234de3652d75565a": "A cópia de trabalho deste arquivo está ausente ou não pôde ser lida.",
+  "ec83aee4b050de58": "Manter de entrada",
+  "0a439ed2bc5d75fd": "Manter atual"
 }

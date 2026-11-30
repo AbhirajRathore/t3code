@@ -305,6 +305,81 @@ it("searches the project from the Search side bar and opens a match at its line"
   });
 });
 
+it("keeps the search match picked with the arrow keys drawn and on screen", async () => {
+  // Ten matches in each of 30 files: more than the rows drawn at first.
+  using _search = answerRpc(WS_METHODS.projectsSearchContents, () =>
+    Effect.succeed({
+      matches: Array.from({ length: 300 }, (_, index) =>
+        match(
+          `src/file${String(Math.floor(index / 10)).padStart(2, "0")}.ts`,
+          (index % 10) + 1,
+          `const needle${index + 1} = 0;`,
+        ),
+      ),
+      truncated: false,
+    }),
+  );
+  // Styled, so the results list scrolls inside its own viewport.
+  await using workbench = await renderIdeWorkbench(
+    "thread-ide-search-keys",
+    "search",
+    {},
+    {
+      styled: true,
+    },
+  );
+  const selectedRow = () => {
+    const row = document.querySelector<HTMLElement>("[data-ide-search-match].bg-accent");
+    if (!row) throw new Error("No selected match row");
+    return row;
+  };
+  const isInView = (row: HTMLElement) => {
+    const viewport = row.closest('[data-slot="scroll-area-viewport"]')!.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    return rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+  };
+  const openedFile = () => {
+    const state = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      workbench.threadRef,
+    );
+    return state.surfaces.find((surface) => surface.id === state.activeSurfaceId);
+  };
+
+  const box = page.getByRole("textbox", { name: "Search in files" });
+  await box.fill("needle");
+  await expect.element(page.getByText("300 results in 30 files")).toBeVisible();
+
+  // Up from the first match wraps to the last one, past the rows drawn at first.
+  await userEvent.click(box);
+  await userEvent.keyboard("{ArrowUp}");
+  await vi.waitFor(() => expect(selectedRow().textContent).toContain("needle300 ="));
+  await vi.waitFor(() => expect(isInView(selectedRow())).toBe(true));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(openedFile()).toMatchObject({ relativePath: "src/file29.ts", revealLine: 10 }),
+  );
+
+  // Moving into a collapsed file opens it.
+  await page.getByRole("button", { name: "Collapse all" }).click();
+  expect(document.querySelector("[data-ide-search-match]")).toBeNull();
+  await userEvent.click(box);
+  await userEvent.keyboard("{ArrowDown}");
+  await vi.waitFor(() => expect(selectedRow().textContent).toContain("needle1 ="));
+  await vi.waitFor(() => expect(isInView(selectedRow())).toBe(true));
+
+  // Enter on a selection hidden in a collapsed file shows it instead of opening it.
+  await page.getByRole("button", { name: "Collapse all" }).click();
+  await userEvent.click(box);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(selectedRow().textContent).toContain("needle1 ="));
+  expect(openedFile()).toMatchObject({ relativePath: "src/file29.ts" });
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(openedFile()).toMatchObject({ relativePath: "src/file00.ts", revealLine: 1 }),
+  );
+});
+
 /** Answers the git status subscription with one snapshot, then stays open. */
 function answerVcsStatus(input: {
   readonly files: ReadonlyArray<string>;
@@ -692,7 +767,97 @@ it("continues a merge with no conflicts left, and asks before aborting", async (
   await vi.waitFor(() => expect(continued).toHaveLength(1));
 });
 
-it("blames the open file and opens a commit, and shows a file's history", async () => {
+/** Opens shared.txt's resolver tab from its Source Control row. */
+async function openConflictTab() {
+  await userEvent.click(
+    await vi.waitFor(() => {
+      const button = document.querySelector<HTMLElement>('[data-ide-conflict="shared.txt"]');
+      if (!button) throw new Error("No conflicted file row");
+      return button;
+    }),
+  );
+}
+
+it("keeps either side, or deletes the file, when the conflicted working file is missing", async () => {
+  using _status = answerVcsLocalStatus(conflictedStatus(true));
+  using _read = answerRpc(WS_METHODS.vcsReadConflict, () =>
+    Effect.succeed({
+      path: "shared.txt",
+      base: "base\n",
+      ours: "main\n",
+      theirs: "feature\n",
+      current: null,
+      unreadable: false,
+    }),
+  );
+  const resolutions: VcsResolveConflictInput[] = [];
+  using _resolve = answerRpc(WS_METHODS.vcsResolveConflict, (input: VcsResolveConflictInput) => {
+    resolutions.push(input);
+    return Effect.succeed({ path: input.path });
+  });
+  await using _workbench = await renderIdeWorkbench("thread-ide-conflict-missing", "scm");
+
+  await openConflictTab();
+  await expect
+    .element(page.getByText("The working copy of this file is missing or could not be read."))
+    .toBeVisible();
+  // An empty result would write a 0-byte file over both sides.
+  await expect
+    .element(page.getByRole("button", { name: "Mark resolved", exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "Keep current", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Delete file", exact: true }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "Keep incoming", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(resolutions).toEqual([
+      {
+        cwd: expect.any(String),
+        path: "shared.txt",
+        resolution: { _tag: "contents", contents: "feature\n" },
+      },
+    ]),
+  );
+});
+
+it("keeps a CRLF file's line endings when the result is edited", async () => {
+  using _status = answerVcsLocalStatus(conflictedStatus(true));
+  using _read = answerRpc(WS_METHODS.vcsReadConflict, () =>
+    Effect.succeed({
+      path: "shared.txt",
+      base: "base\r\n",
+      ours: "main\r\n",
+      theirs: "feature\r\n",
+      current: "<<<<<<< HEAD\r\nmain\r\n=======\r\nfeature\r\n>>>>>>> feature\r\n",
+      unreadable: false,
+    }),
+  );
+  const resolutions: VcsResolveConflictInput[] = [];
+  using _resolve = answerRpc(WS_METHODS.vcsResolveConflict, (input: VcsResolveConflictInput) => {
+    resolutions.push(input);
+    return Effect.succeed({ path: input.path });
+  });
+  await using _workbench = await renderIdeWorkbench("thread-ide-conflict-crlf", "scm");
+
+  await openConflictTab();
+  // The textarea hands this back with LF line endings.
+  await page.getByRole("textbox", { name: "Resolved file" }).fill("main\r\nedited\r\n");
+  await page.getByRole("button", { name: "Mark resolved", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(resolutions).toEqual([
+      {
+        cwd: expect.any(String),
+        path: "shared.txt",
+        resolution: { _tag: "contents", contents: "main\r\nedited\r\n" },
+      },
+    ]),
+  );
+});
+
+it("blames the open file and opens a commit at the file's name in it, and pages a file's history", async () => {
   using _status = answerVcsStatus({ files: [], aheadCount: 0, behindCount: 0 });
   using _read = answerRpc(WS_METHODS.projectsReadFile, (input: ProjectReadFileInput) =>
     Effect.succeed({
@@ -718,6 +883,8 @@ it("blames the open file and opens a commit, and shows a file's history", async 
           authorTime: "2026-11-01T00:00:00Z",
           summary: "Write lines",
           uncommitted: false,
+          // The project sits below the repository root, and the file had another name then.
+          path: "apps/web/old-notes.md",
         },
         {
           sha: "0".repeat(40),
@@ -730,25 +897,46 @@ it("blames the open file and opens a commit, and shows a file's history", async 
       truncated: false,
     });
   });
+  const olderSha = "d".repeat(40);
   const histories: ReviewBranchCommitsInput[] = [];
   using _history = answerRpc(
     WS_METHODS.reviewGetBranchCommits,
     (input: ReviewBranchCommitsInput) => {
       histories.push(input);
-      return Effect.succeed({
-        commits: input.path
-          ? [
-              {
-                sha,
-                subject: "Write lines",
-                committedAt: "2026-11-01T00:00:00Z",
-                parents: [],
-                decorations: [],
-              },
-            ]
-          : [],
-        truncated: false,
-      });
+      if (!input.path) return Effect.succeed({ commits: [], truncated: false });
+      // A first page cut short of a full page; the next one starts after its one commit.
+      return Effect.succeed(
+        input.skip === undefined
+          ? {
+              commits: [
+                {
+                  sha,
+                  subject: "Write lines",
+                  committedAt: "2026-11-01T00:00:00Z",
+                  parents: [],
+                  decorations: [],
+                  path: "apps/web/notes.md",
+                },
+              ],
+              truncated: true,
+            }
+          : {
+              commits:
+                input.skip === 1
+                  ? [
+                      {
+                        sha: olderSha,
+                        subject: "Start notes",
+                        committedAt: "2026-10-01T00:00:00Z",
+                        parents: [],
+                        decorations: [],
+                        path: "apps/web/old-notes.md",
+                      },
+                    ]
+                  : [],
+              truncated: false,
+            },
+      );
     },
   );
   await using workbench = await renderIdeWorkbench("thread-ide-blame");
@@ -761,7 +949,7 @@ it("blames the open file and opens a commit, and shows a file's history", async 
   await vi.waitFor(() =>
     expect(
       selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, workbench.threadRef),
-    ).toMatchObject({ kind: "commit", sha, filePath: "notes.md" }),
+    ).toMatchObject({ kind: "commit", sha, filePath: "apps/web/old-notes.md" }),
   );
 
   // The palette's file history opens the open file's commits in Source Control.
@@ -787,6 +975,27 @@ it("blames the open file and opens a commit, and shows a file's history", async 
   await vi.waitFor(() =>
     expect(
       selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, workbench.threadRef),
-    ).toMatchObject({ kind: "commit", sha, filePath: "notes.md" }),
+    ).toMatchObject({ kind: "commit", sha, filePath: "apps/web/notes.md" }),
+  );
+
+  await page.getByRole("button", { name: "Load more", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(histories).toContainEqual(
+      expect.objectContaining({ scope: "history", path: "notes.md", skip: 1 }),
+    ),
+  );
+  await userEvent.click(
+    await vi.waitFor(() => {
+      const row = document.querySelector<HTMLElement>(
+        `[data-ide-graph] [data-ide-graph-commit="${olderSha}"]`,
+      );
+      if (!row) throw new Error("No second page row");
+      return row;
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(
+      selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, workbench.threadRef),
+    ).toMatchObject({ kind: "commit", sha: olderSha, filePath: "apps/web/old-notes.md" }),
   );
 });

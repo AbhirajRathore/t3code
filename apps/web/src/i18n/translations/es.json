@@ -13375,5 +13375,8 @@
   "d344c44ed517b868": "Blame muestra las primeras {count} líneas de este archivo.",
   "3b9791c17c0f3d2b": "Abrir historial del archivo",
   "3c06c333d982adec": "Ocultar blame",
-  "a006964477bc6930": "Mostrar blame"
+  "a006964477bc6930": "Mostrar blame",
+  "234de3652d75565a": "Falta la copia de trabajo de este archivo o no se pudo leer.",
+  "ec83aee4b050de58": "Conservar entrante",
+  "0a439ed2bc5d75fd": "Conservar actual"
 }

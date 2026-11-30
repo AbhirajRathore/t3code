@@ -590,10 +590,11 @@ export const make = Effect.gen(function* () {
   });
 
   // Resolve existing ancestors and reject dangling links so creation cannot follow symlinks outside root.
-  const resolveWriteTarget = Effect.fn("WorkspaceFileSystem.resolveWriteTarget")(function* (input: {
-    readonly cwd: string;
-    readonly relativePath: string;
-  }) {
+  // Without followLastSegment, a link at the path is itself the target and where it points is ignored.
+  const resolveWriteTarget = Effect.fn("WorkspaceFileSystem.resolveWriteTarget")(function* (
+    input: { readonly cwd: string; readonly relativePath: string },
+    followLastSegment = true,
+  ) {
     const target = yield* workspacePaths.resolveRelativePathWithinRoot({
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
@@ -616,7 +617,8 @@ export const make = Effect.gen(function* () {
     const segments = path.relative(input.cwd, target.absolutePath).split(path.sep);
     const realTargetPath = yield* Effect.tryPromise({
       try: async () => {
-        for (let depth = segments.length; depth > 0; depth--) {
+        const deepest = followLastSegment ? segments.length : segments.length - 1;
+        for (let depth = deepest; depth > 0; depth--) {
           const candidate = path.join(realWorkspaceRoot, ...segments.slice(0, depth));
           try {
             return path.join(await NodeFSP.realpath(candidate), ...segments.slice(depth));
@@ -695,31 +697,28 @@ export const make = Effect.gen(function* () {
 
   const lstatOrNull = (absolutePath: string) =>
     Effect.promise(() => NodeFSP.lstat(absolutePath).catch(() => null));
+  // Windows file indexes can exceed 2^53, so identities are compared as bigints.
+  const lstatBigIntOrNull = (absolutePath: string) =>
+    Effect.promise(() => NodeFSP.lstat(absolutePath, { bigint: true }).catch(() => null));
 
   /**
    * An existing entry to rename or delete. A symbolic link is the link itself, not what it points
-   * to: its folder is resolved and checked instead, so the link's target is never touched.
+   * to: only its folder is resolved and checked, so a link leading outside the root or nowhere can
+   * still be renamed or deleted, and the link's target is never touched.
    */
   const resolveExistingEntry = Effect.fn("WorkspaceFileSystem.resolveExistingEntry")(
     function* (input: { readonly cwd: string; readonly relativePath: string }) {
-      const target = yield* resolveWriteTarget(input);
-      const named = yield* lstatOrNull(target.namedTargetPath);
+      const unfollowed = yield* resolveWriteTarget(input, false);
+      const named = yield* lstatOrNull(unfollowed.realTargetPath);
       if (named === null) {
         return yield* new WorkspaceEntryMissingError({
           workspaceRoot: input.cwd,
           relativePath: input.relativePath,
-          resolvedPath: target.realTargetPath,
+          resolvedPath: unfollowed.realTargetPath,
         });
       }
-      const entryPath = named.isSymbolicLink()
-        ? path.join(
-            yield* Effect.tryPromise({
-              try: () => NodeFSP.realpath(path.dirname(target.namedTargetPath)),
-              catch: operationError(input, target.namedTargetPath, "realpath-target"),
-            }),
-            path.basename(target.namedTargetPath),
-          )
-        : target.realTargetPath;
+      const target = named.isSymbolicLink() ? unfollowed : yield* resolveWriteTarget(input);
+      const entryPath = target.realTargetPath;
       if (
         entryPath === target.realWorkspaceRoot ||
         !isInsideRealRoot(target.realWorkspaceRoot, path.dirname(entryPath))
@@ -786,14 +785,21 @@ export const make = Effect.gen(function* () {
     "WorkspaceFileSystem.renameEntry",
   )(function* (input) {
     yield* knownWorkspaces.assertContains(input.cwd);
-    const from = yield* resolveExistingEntry({ cwd: input.cwd, relativePath: input.fromPath });
+    const fromInput = { cwd: input.cwd, relativePath: input.fromPath };
+    const from = yield* resolveExistingEntry(fromInput);
     const toInput = { cwd: input.cwd, relativePath: input.toPath };
-    const to = yield* resolveWriteTarget(toInput);
-    const existing = yield* lstatOrNull(to.realTargetPath);
+    // The destination keeps the requested name: a link there is a taken name, and a case-only
+    // rename must not be resolved back to the name stored on disk.
+    const to = yield* resolveWriteTarget(toInput, false);
+    const existing = yield* lstatBigIntOrNull(to.realTargetPath);
+    const source = yield* lstatBigIntOrNull(from.entryPath);
     // A case-only rename on a case-insensitive disk finds the source itself at the destination.
+    // Hard links share an inode under other names, so the names must match too.
     const sameEntry =
       existing !== null &&
-      (yield* lstatOrNull(from.entryPath)) !== null &&
+      source !== null &&
+      existing.dev === source.dev &&
+      existing.ino === source.ino &&
       to.realTargetPath.toLowerCase() === from.entryPath.toLowerCase();
     if (existing !== null && !sameEntry) {
       return yield* new WorkspaceEntryExistsError({
@@ -802,10 +808,8 @@ export const make = Effect.gen(function* () {
         resolvedPath: to.realTargetPath,
       });
     }
-    if (
-      isInsideRealRoot(from.entryPath, to.realTargetPath) &&
-      to.realTargetPath !== from.entryPath
-    ) {
+    // Windows compares paths without case, so a case-only rename would look like a move into itself.
+    if (!sameEntry && isInsideRealRoot(from.entryPath, to.realTargetPath)) {
       // A folder cannot move inside itself.
       return yield* new WorkspaceRootEntryError({
         workspaceRoot: input.cwd,
@@ -818,7 +822,7 @@ export const make = Effect.gen(function* () {
     });
     yield* Effect.tryPromise({
       try: () => NodeFSP.rename(from.entryPath, to.realTargetPath),
-      catch: operationError(toInput, from.entryPath, "rename"),
+      catch: operationError(fromInput, from.entryPath, "rename"),
     });
     yield* workspaceEntries.refresh(input.cwd);
     return { relativePath: to.relativePath };

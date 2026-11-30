@@ -3293,7 +3293,8 @@ export const layerWsRpc = (
               (cause) =>
                 new ProjectFileEntryError({
                   cwd: input.cwd,
-                  relativePath: input.fromPath,
+                  // Name the path that failed: the destination when it is taken, the source otherwise.
+                  relativePath: ("relativePath" in cause && cause.relativePath) || input.fromPath,
                   ...projectFileFailureContext(cause),
                   cause,
                 }),
@@ -3306,7 +3307,10 @@ export const layerWsRpc = (
               (cause) =>
                 new ProjectFileEntryError({
                   cwd: input.cwd,
-                  relativePath: input.paths[0] ?? input.cwd,
+                  // Name the path that failed, not the first one asked for.
+                  relativePath:
+                    ("relativePath" in cause && cause.relativePath) ||
+                    (input.paths[0] ?? input.cwd),
                   ...projectFileFailureContext(cause),
                   cause,
                 }),

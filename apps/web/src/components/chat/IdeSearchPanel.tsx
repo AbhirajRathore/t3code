@@ -20,6 +20,10 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 
+const scrollSelectedRowIntoView = (row: HTMLElement | null) => {
+  row?.scrollIntoView({ block: "nearest" });
+};
+
 /** The workbench Search side bar: find text across the project and open a match at its line. */
 export function IdeSearchPanel(props: {
   readonly environmentId: EnvironmentId;
@@ -59,6 +63,9 @@ export function IdeSearchPanel(props: {
     setVisibleCount(VISIBLE_MATCH_WINDOW);
     setCollapsed(new Set());
   }
+  if (selectedIndex >= visibleCount) {
+    setVisibleCount(selectedIndex + VISIBLE_MATCH_WINDOW);
+  }
   const canOpenMatches = search.canReadFiles && search.error === null;
   const groups = groupMatches(matches.slice(0, visibleCount));
   const fileCount = new Set(matches.map((match) => match.path)).size;
@@ -66,6 +73,18 @@ export function IdeSearchPanel(props: {
   const openMatch = (match: ProjectContentMatch) => {
     if (!canOpenMatches) return;
     props.onOpenMatch(match.path, match.lineNumber);
+  };
+
+  /** Selects a match from the keyboard, opening its file's group so the row is on screen. */
+  const selectMatch = (index: number) => {
+    setSelectedIndex(index);
+    const path = matches[index]?.path;
+    if (path === undefined || !collapsed.has(path)) return;
+    setCollapsed((current) => {
+      const next = new Set(current);
+      next.delete(path);
+      return next;
+    });
   };
 
   const focusInput = (input: HTMLInputElement | null) => {
@@ -114,15 +133,17 @@ export function IdeSearchPanel(props: {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "ArrowDown" && matches.length > 0) {
               event.preventDefault();
-              setSelectedIndex((current) => (current + 1) % matches.length);
+              selectMatch((selectedIndex + 1) % matches.length);
             } else if (event.key === "ArrowUp" && matches.length > 0) {
               event.preventDefault();
-              setSelectedIndex((current) => (current - 1 + matches.length) % matches.length);
+              selectMatch((selectedIndex - 1 + matches.length) % matches.length);
             } else if (event.key === "Enter") {
               const match = matches[selectedIndex];
               if (match) {
                 event.preventDefault();
-                openMatch(match);
+                // A match hidden in a collapsed file is shown before Enter can open it.
+                if (collapsed.has(match.path)) selectMatch(selectedIndex);
+                else openMatch(match);
               }
             }
           }}
@@ -230,6 +251,11 @@ export function IdeSearchPanel(props: {
                   : group.matches.map((match) => (
                       <button
                         key={`${match.path}:${match.lineNumber}:${match.resultIndex}`}
+                        ref={
+                          match.resultIndex === selectedIndex
+                            ? scrollSelectedRowIntoView
+                            : undefined
+                        }
                         className={cn(
                           "flex h-6 w-full min-w-0 items-center gap-2 pr-2 pl-7 text-left font-mono text-xs hover:bg-foreground/10 disabled:pointer-events-none",
                           match.resultIndex === selectedIndex && "bg-accent text-accent-foreground",

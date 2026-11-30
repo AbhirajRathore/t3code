@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { composeResolution, hasConflictMarkers, parseConflictMarkers } from "./conflictMarkers";
+import {
+  composeResolution,
+  hasConflictMarkers,
+  parseConflictMarkers,
+  restoreLineEndings,
+} from "./conflictMarkers";
 
 const merge = [
   "start\n",
@@ -59,5 +64,13 @@ describe("conflict markers", () => {
     const text = "a\n<<<<<<< HEAD\nb\n=======\nc\n";
     expect(parseConflictMarkers(text)).toEqual([{ kind: "text", text }]);
     expect(hasConflictMarkers(text)).toBe(false);
+  });
+
+  it("gives an edited result the line ending most of the original's lines use", () => {
+    const crlf = "<<<<<<< HEAD\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> feature\r\n";
+    expect(restoreLineEndings("ours\nedited\n", crlf)).toBe("ours\r\nedited\r\n");
+    expect(restoreLineEndings("ours\nedited\n", "a\nb\n")).toBe("ours\nedited\n");
+    expect(restoreLineEndings("x\ny", "a\r\nb\r\nc\n")).toBe("x\r\ny");
+    expect(restoreLineEndings("x\ny", "a\r\nb\nc\n")).toBe("x\ny");
   });
 });

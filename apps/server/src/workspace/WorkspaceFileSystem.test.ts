@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO, and reads spy on native realpath.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -38,7 +40,13 @@ vi.mock("./workspaceTrash.ts", async () => {
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
-  return { ...actual, realpath: vi.fn(actual.realpath), open: vi.fn(actual.open) };
+  return {
+    ...actual,
+    realpath: vi.fn(actual.realpath),
+    lstat: vi.fn(actual.lstat),
+    open: vi.fn(actual.open),
+    rename: vi.fn(actual.rename),
+  };
 });
 
 const injectShortReads = Effect.fn("injectShortReads")(function* (target: string) {
@@ -56,6 +64,52 @@ const injectShortReads = Effect.fn("injectShortReads")(function* (target: string
   });
   yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
 });
+
+// APFS and NTFS find a name in any case and resolve it to the stored one. Doing the same under
+// root lets case-only renames run on case-sensitive disks, which is all CI has.
+const ignoreCaseUnder = Effect.fn("ignoreCaseUnder")(function* (root: string) {
+  const path = yield* Path.Path;
+  const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
+  const realRoot = yield* Effect.promise(() => native.realpath(root));
+  const storedCase = async (target: NodeFS.PathLike) => {
+    const relative = path.relative(realRoot, String(target));
+    if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return target;
+    let stored = realRoot;
+    for (const name of relative.split(path.sep)) {
+      const names = await native.readdir(stored).catch((): string[] => []);
+      const match = names.includes(name)
+        ? name
+        : names.find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+      stored = path.join(stored, match ?? name);
+    }
+    return stored;
+  };
+  const realpath = vi
+    .mocked(NodeFSP.realpath)
+    .mockImplementation(async (target, options) =>
+      native.realpath(await storedCase(target), options),
+    );
+  const lstat = vi
+    .mocked(NodeFSP.lstat)
+    .mockImplementation(async (target, options) => native.lstat(await storedCase(target), options));
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      realpath.mockImplementation(native.realpath);
+      lstat.mockImplementation(native.lstat);
+    }),
+  );
+});
+
+// Temp folders on macOS and Windows ignore case by default; Linux and case-sensitive APFS do not.
+const tempDirIgnoresCase = (() => {
+  const directory = NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/t3-case-probe-`);
+  try {
+    NodeFS.writeFileSync(`${directory}/probe`, "");
+    return NodeFS.existsSync(`${directory}/PROBE`);
+  } finally {
+    NodeFS.rmSync(directory, { recursive: true, force: true });
+  }
+})();
 
 const whitespaceFilePaths =
   HostProcess.Platform.defaultValue() === "win32"
@@ -1049,6 +1103,23 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         expect(taken).toBeInstanceOf(WorkspaceFileSystem.WorkspaceEntryExistsError);
         expect(yield* fileSystem.readFileString(path.join(cwd, "b.md"))).toBe("B");
 
+        // A hard link shares the source's inode under another name, and is still a taken name.
+        yield* Effect.promise(() => NodeFSP.link(path.join(cwd, "b.md"), path.join(cwd, "b2.md")));
+        const hardLink = yield* workspaceFileSystem
+          .renameEntry({ cwd, fromPath: "b.md", toPath: "b2.md" })
+          .pipe(Effect.flip);
+        expect(hardLink).toBeInstanceOf(WorkspaceFileSystem.WorkspaceEntryExistsError);
+        expect(yield* exists(path.join(cwd, "b.md"))).toBe(true);
+
+        // Windows refuses to rename a file another program holds open; the error names that file.
+        vi.mocked(NodeFSP.rename).mockRejectedValueOnce(
+          Object.assign(new Error("EBUSY"), { code: "EBUSY" }),
+        );
+        const busy = yield* workspaceFileSystem
+          .renameEntry({ cwd, fromPath: "b.md", toPath: "c.md" })
+          .pipe(Effect.flip);
+        expect(busy).toMatchObject({ relativePath: "b.md", operation: "rename" });
+
         const missing = yield* workspaceFileSystem
           .renameEntry({ cwd, fromPath: "gone.md", toPath: "c.md" })
           .pipe(Effect.flip);
@@ -1060,6 +1131,64 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           .pipe(Effect.flip);
         expect(intoItself).toBeInstanceOf(WorkspaceFileSystem.WorkspaceRootEntryError);
       }),
+    );
+
+    it.effect("renames a file or folder to a new case only", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        // Windows' path.relative ignores case, so it finds no step from Readme.md to README.md.
+        const windowsLikePath = {
+          ...path,
+          relative: (from: string, to: string) =>
+            from.toLowerCase() === to.toLowerCase() ? "" : path.relative(from, to),
+        };
+        const services = [
+          yield* WorkspaceFileSystem.WorkspaceFileSystem,
+          yield* WorkspaceFileSystem.make.pipe(
+            Effect.provide(layerKnownWorkspacesTest),
+            Effect.provideService(Path.Path, windowsLikePath),
+          ),
+        ];
+        for (const workspaceFileSystem of services) {
+          const cwd = yield* makeTempDir;
+          yield* ignoreCaseUnder(cwd);
+          yield* writeTextFile(cwd, "Readme.md", "readme");
+          yield* writeTextFile(cwd, "Docs/guide.md", "guide");
+
+          yield* workspaceFileSystem.renameEntry({
+            cwd,
+            fromPath: "Readme.md",
+            toPath: "README.md",
+          });
+          yield* workspaceFileSystem.renameEntry({ cwd, fromPath: "Docs", toPath: "docs" });
+          expect((yield* fileSystem.readDirectory(cwd)).toSorted()).toEqual(["README.md", "docs"]);
+          const intoItself = yield* workspaceFileSystem
+            .renameEntry({ cwd, fromPath: "docs", toPath: "DOCS/inner" })
+            .pipe(Effect.flip);
+          expect(intoItself).toBeInstanceOf(WorkspaceFileSystem.WorkspaceRootEntryError);
+        }
+      }),
+    );
+
+    it.effect.skipIf(tempDirIgnoresCase)(
+      "never replaces a different file whose name differs only by case",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, "Readme.md", "lower");
+          yield* writeTextFile(cwd, "README.md", "upper");
+
+          const taken = yield* workspaceFileSystem
+            .renameEntry({ cwd, fromPath: "Readme.md", toPath: "README.md" })
+            .pipe(Effect.flip);
+          expect(taken).toBeInstanceOf(WorkspaceFileSystem.WorkspaceEntryExistsError);
+          expect(yield* fileSystem.readFileString(path.join(cwd, "Readme.md"))).toBe("lower");
+          expect(yield* fileSystem.readFileString(path.join(cwd, "README.md"))).toBe("upper");
+        }),
     );
 
     it.effect("deletes for good or to the trash, and checks every path first", () =>
@@ -1124,20 +1253,55 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
-    it.effect.skipIf(!symlinksSupported)("deletes a symbolic link, never what it points to", () =>
-      Effect.gen(function* () {
-        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
-        const path = yield* Path.Path;
-        const cwd = yield* makeTempDir;
-        yield* writeTextFile(cwd, "real/target.md", "target");
-        yield* Effect.promise(() =>
-          NodeFSP.symlink(path.join(cwd, "real"), path.join(cwd, "link"), "dir"),
-        );
+    it.effect.skipIf(!symlinksSupported)(
+      "renames and deletes a symbolic link, never what it points to",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const outside = yield* makeTempDir;
+          yield* writeTextFile(cwd, "real/target.md", "target");
+          yield* writeTextFile(outside, "kept.md", "kept");
+          yield* Effect.promise(async () => {
+            await NodeFSP.symlink(path.join(cwd, "real"), path.join(cwd, "link"), "dir");
+            await NodeFSP.symlink(outside, path.join(cwd, "cache"), "dir");
+            await NodeFSP.symlink(path.join(cwd, "nowhere"), path.join(cwd, "broken"), "file");
+          });
 
-        yield* workspaceFileSystem.deleteEntries({ cwd, paths: ["link"], mode: "permanent" });
-        expect(yield* exists(path.join(cwd, "link"))).toBe(false);
-        expect(yield* exists(path.join(cwd, "real/target.md"))).toBe(true);
-      }),
+          const through = yield* workspaceFileSystem
+            .renameEntry({ cwd, fromPath: "real/target.md", toPath: "cache/target.md" })
+            .pipe(Effect.flip);
+          expect(through).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+          yield* Effect.promise(() =>
+            NodeFSP.symlink(path.join(cwd, "real/target.md"), path.join(cwd, "alias.md"), "file"),
+          );
+          const ontoAlias = yield* workspaceFileSystem
+            .renameEntry({ cwd, fromPath: "real/target.md", toPath: "alias.md" })
+            .pipe(Effect.flip);
+          expect(ontoAlias).toBeInstanceOf(WorkspaceFileSystem.WorkspaceEntryExistsError);
+          expect(yield* exists(path.join(cwd, "real/target.md"))).toBe(true);
+
+          yield* workspaceFileSystem.renameEntry({ cwd, fromPath: "cache", toPath: "cache-old" });
+          yield* workspaceFileSystem.renameEntry({ cwd, fromPath: "broken", toPath: "dangling" });
+          expect(
+            (yield* Effect.promise(() =>
+              NodeFSP.lstat(path.join(cwd, "cache-old")),
+            )).isSymbolicLink(),
+          ).toBe(true);
+          expect(yield* exists(path.join(cwd, "cache"))).toBe(false);
+
+          yield* workspaceFileSystem.deleteEntries({
+            cwd,
+            paths: ["link", "cache-old", "dangling"],
+            mode: "permanent",
+          });
+          for (const name of ["link", "cache-old", "dangling"]) {
+            expect(yield* exists(path.join(cwd, name))).toBe(false);
+          }
+          expect(yield* exists(path.join(cwd, "real/target.md"))).toBe(true);
+          expect(yield* exists(path.join(outside, "kept.md"))).toBe(true);
+        }),
     );
   });
 });

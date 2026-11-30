@@ -13387,5 +13387,8 @@
   "d344c44ed517b868": "Blame visar de första {count} raderna i filen.",
   "3b9791c17c0f3d2b": "Öppna filhistorik",
   "3c06c333d982adec": "Dölj blame",
-  "a006964477bc6930": "Visa blame"
+  "a006964477bc6930": "Visa blame",
+  "234de3652d75565a": "Arbetskopian av filen saknas eller kunde inte läsas.",
+  "ec83aee4b050de58": "Behåll inkommande",
+  "0a439ed2bc5d75fd": "Behåll aktuell"
 }

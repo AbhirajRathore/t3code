@@ -13388,5 +13388,8 @@
   "d344c44ed517b868": "Blame pokazuje pierwsze wiersze tego pliku ({count}).",
   "3b9791c17c0f3d2b": "Otwórz historię pliku",
   "3c06c333d982adec": "Ukryj blame",
-  "a006964477bc6930": "Pokaż blame"
+  "a006964477bc6930": "Pokaż blame",
+  "234de3652d75565a": "Brakuje kopii roboczej tego pliku lub nie udało się jej odczytać.",
+  "ec83aee4b050de58": "Zachowaj przychodzącą",
+  "0a439ed2bc5d75fd": "Zachowaj bieżącą"
 }

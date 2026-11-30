@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createFileSaveSessions,
+  type FileSaveMove,
   type FileSaveSessionDeps,
   type FileSaveTarget,
 } from "./fileSaveSessions";
@@ -24,6 +25,9 @@ function setup() {
   };
   const persist = vi.fn<FileSaveSessionDeps["persist"]>(async () => AsyncResult.success(undefined));
   const confirm = vi.fn((_target: FileSaveTarget, _contents: string) => true);
+  const moveUnsaved = vi.fn((_from: FileSaveTarget, _to: FileSaveTarget, contents: string) => {
+    state.unsaved = contents;
+  });
   const onPendingChange = vi.fn();
   const sessions = createFileSaveSessions({
     debounceMs: 500,
@@ -37,6 +41,7 @@ function setup() {
     persist,
     confirm,
     readUnsaved: () => state.unsaved,
+    moveUnsaved,
   });
   const writes = () => persist.mock.calls.map(([written, contents]) => [written, contents]);
   return {
@@ -44,6 +49,7 @@ function setup() {
     sessions,
     persist,
     confirm,
+    moveUnsaved,
     onPendingChange,
     writes,
     [Symbol.dispose]: () => vi.useRealTimers(),
@@ -230,6 +236,41 @@ describe("file save sessions", () => {
     expect(h.onPendingChange).toHaveBeenLastCalledWith("file.txt", false);
   });
 
+  it("saves every open file in a folder before a rename, waiting on a write under way", async () => {
+    using h = setup();
+    let finishWrite = () => {};
+    h.persist.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishWrite = () => resolve(AsyncResult.success(undefined));
+        }),
+    );
+    const inFolder = { ...target, relativePath: "src/a.ts" };
+    const nested = { ...target, relativePath: "src/lib/b.ts" };
+    const sibling = { ...target, relativePath: "srcx/c.ts" };
+    for (const file of [inFolder, nested, sibling]) h.sessions.acquire(file, h.onPendingChange);
+    h.sessions.change(inFolder, "X");
+    await vi.advanceTimersByTimeAsync(500);
+    h.sessions.change(inFolder, "Y");
+    h.sessions.change(nested, "nested edit");
+    h.sessions.change(sibling, "sibling edit");
+
+    let move: FileSaveMove | null | undefined;
+    const moving = h.sessions.move({ ...target, relativePath: "src" }).then((result) => {
+      move = result;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(move).toBeUndefined();
+    finishWrite();
+    await moving;
+    expect(move).not.toBeNull();
+    expect(h.writes()).toEqual([
+      [inFolder, "X"],
+      [nested, "nested edit"],
+      [inFolder, "Y"],
+    ]);
+  });
+
   it("keeps edits pending while unwritable and resumes them when access returns", async () => {
     using h = setup();
     h.sessions.acquire(target, h.onPendingChange);
@@ -257,5 +298,112 @@ describe("file save sessions", () => {
     expect(h.state.onWritable).toEqual([]);
     await vi.runAllTimersAsync();
     expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { tab: "follows the file", closesMidRename: false },
+    { tab: "closes mid-rename", closesMidRename: true },
+  ])(
+    "holds edits made during a rename and writes them at the new path when the tab $tab",
+    async ({ closesMidRename }) => {
+      using h = setup();
+      const from = { ...target, relativePath: "src/a.ts" };
+      const moved = { ...target, relativePath: "lib/a.ts" };
+      const release = h.sessions.acquire(from, h.onPendingChange);
+      h.sessions.change(from, "before");
+      const move = await h.sessions.move({ ...target, relativePath: "src" });
+      // Typed while the rename request is in flight, for longer than the save delay.
+      h.sessions.change(from, "during");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.writes()).toEqual([[from, "before"]]);
+
+      if (closesMidRename) release();
+      move?.finish("lib");
+      expect(h.moveUnsaved).toHaveBeenCalledExactlyOnceWith(from, moved, "during");
+      if (!closesMidRename) {
+        // The tab moves to the new path: the old editor lets go and a new one opens.
+        release();
+        h.sessions.acquire(moved, h.onPendingChange);
+      }
+      await vi.runAllTimersAsync();
+      expect(h.writes()).toEqual([
+        [from, "before"],
+        [moved, "during"],
+      ]);
+      expect(h.onPendingChange).toHaveBeenLastCalledWith("lib/a.ts", false);
+      expect(h.state.onWritable).toHaveLength(closesMidRename ? 0 : 1);
+    },
+  );
+
+  it.each([
+    { tab: "stays open", closesMidRename: false },
+    { tab: "closes mid-rename", closesMidRename: true },
+  ])(
+    "saves edits held during a failed rename at the old path when the tab $tab",
+    async ({ closesMidRename }) => {
+      using h = setup();
+      const from = { ...target, relativePath: "src/a.ts" };
+      const release = h.sessions.acquire(from, h.onPendingChange);
+      const move = await h.sessions.move({ ...target, relativePath: "src" });
+      h.sessions.change(from, "during");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.persist).not.toHaveBeenCalled();
+
+      if (closesMidRename) release();
+      move?.finish(null);
+      await vi.runAllTimersAsync();
+      expect(h.writes()).toEqual([[from, "during"]]);
+      expect(h.moveUnsaved).not.toHaveBeenCalled();
+      expect(h.onPendingChange).toHaveBeenLastCalledWith("src/a.ts", false);
+      expect(h.state.onWritable).toHaveLength(closesMidRename ? 0 : 1);
+    },
+  );
+
+  it("waits for a write to a file opened under a folder while the folder's files saved", async () => {
+    using h = setup();
+    const finishWrite = new Map<string, () => void>();
+    h.persist.mockImplementation(
+      (_written, contents) =>
+        new Promise((resolve) => {
+          finishWrite.set(contents, () => resolve(AsyncResult.success(undefined)));
+        }),
+    );
+    const open = { ...target, relativePath: "src/a.ts" };
+    const opened = { ...target, relativePath: "src/b.ts" };
+    h.sessions.acquire(open, h.onPendingChange);
+    h.sessions.change(open, "a");
+
+    let move: FileSaveMove | null | undefined;
+    const moving = h.sessions.move({ ...target, relativePath: "src" }).then((result) => {
+      move = result;
+    });
+    h.sessions.acquire(opened, h.onPendingChange);
+    h.sessions.change(opened, "b");
+    await vi.advanceTimersByTimeAsync(500);
+    finishWrite.get("a")?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(move).toBeUndefined();
+
+    finishWrite.get("b")?.();
+    await moving;
+    expect(move).not.toBeNull();
+    expect(h.writes()).toEqual([
+      [open, "a"],
+      [opened, "b"],
+    ]);
+  });
+
+  it("refuses a rename whose draft could not be saved and holds nothing back", async () => {
+    using h = setup();
+    h.persist.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("offline")));
+    h.sessions.acquire(target, h.onPendingChange);
+    h.sessions.change(target, "draft");
+    expect(await h.sessions.move(target)).toBeNull();
+    h.sessions.change(target, "next");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.writes()).toEqual([
+      [target, "draft"],
+      [target, "next"],
+    ]);
   });
 });

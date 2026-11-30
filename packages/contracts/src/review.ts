@@ -75,6 +75,8 @@ export const ReviewBlameCommit = Schema.Struct({
   summary: Schema.String,
   /** Lines changed in the working tree and not committed yet. */
   uncommitted: Schema.Boolean,
+  /** The file's name in this commit, from the repository root; older commits may use an old name. */
+  path: Schema.optional(Schema.String),
 });
 export type ReviewBlameCommit = typeof ReviewBlameCommit.Type;
 
@@ -94,6 +96,8 @@ export const ReviewBranchCommitsResult = Schema.Struct({
       committedAt: Schema.String,
       parents: Schema.optional(Schema.Array(Schema.String)),
       decorations: Schema.optional(Schema.Array(Schema.String)),
+      /** A file's history only: its name in this commit, from the repository root. */
+      path: Schema.optional(Schema.String),
     }),
   ),
   truncated: Schema.Boolean,

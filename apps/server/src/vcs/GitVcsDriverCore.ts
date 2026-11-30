@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the index swap holds Git's lock, so it runs synchronously
+// @effect-diagnostics nodeBuiltinImport:off - the index swap holds Git's lock, so it runs synchronously; conflict files open with O_NOFOLLOW, which FileSystem cannot pass
 import * as NodeFS from "node:fs";
 
 import * as Cache from "effect/Cache";
@@ -43,6 +43,7 @@ import {
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
+import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compactTraceAttributes } from "@t3tools/shared/observability";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
@@ -120,7 +121,14 @@ function parsePorcelainBlame(stdout: string, truncated: boolean) {
   const ranges: Array<{ startLine: number; lineCount: number; sha: string }> = [];
   const commits = new Map<
     string,
-    { sha: string; author: string; authorTime: string; summary: string; uncommitted: boolean }
+    {
+      sha: string;
+      author: string;
+      authorTime: string;
+      summary: string;
+      uncommitted: boolean;
+      path?: string;
+    }
   >();
   let current: string | null = null;
   for (const line of stdout.split("\n")) {
@@ -157,7 +165,10 @@ function parsePorcelainBlame(stdout: string, truncated: boolean) {
     const value = space === -1 ? "" : line.slice(space + 1);
     if (key === "author") commit.author = value;
     else if (key === "summary") commit.summary = value;
-    else if (key === "author-time") {
+    // Root-relative, and the commit's own name for the file across renames; quoted like a patch path.
+    else if (key === "filename" && commit.path === undefined) {
+      commit.path = value.startsWith('"') ? unquoteGitPatchPath(value) : value;
+    } else if (key === "author-time") {
       const seconds = Number(value);
       if (Number.isFinite(seconds)) {
         commit.authorTime = DateTime.formatIso(DateTime.makeUnsafe(seconds * 1000));
@@ -175,6 +186,8 @@ const truncateReviewSubject = (subject: string) =>
       : REVIEW_BRANCH_SUBJECT_LIMIT,
   );
 const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 128 * 1024;
+// A followed file's walk lists a sha and one path (at most PATH_MAX) per commit.
+const FOLLOWED_HISTORY_RECORD_MAX_BYTES = 64 + 4096 + 3;
 // Client patch parsers require a/ and b/ prefixes; override user diff prefix settings.
 export const PATCH_RENDER_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"] as const;
 // Client patch parsers drop blank context lines under diff.suppressBlankEmpty and summaries under diff.submodule.
@@ -5477,6 +5490,68 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  /**
+   * One page of a file's history, newest first, with the file's root-relative name in each commit.
+   * `--skip` drops commits before `--follow` sees them, so the walk lists the skipped commits too,
+   * as shas and names only, which keeps them from filling the cap the page's metadata reads under.
+   */
+  const readFollowedFileHistory = Effect.fn("GitVcsDriver.readFollowedFileHistory")(function* (
+    cwd: string,
+    filePath: string,
+    skip: number,
+  ) {
+    const count = skip + REVIEW_HISTORY_COMMIT_LIMIT + 1;
+    const walk = yield* executeGit(
+      "GitVcsDriver.getReviewBranchCommits.follow",
+      cwd,
+      [
+        // Commit diffs name files from the root, even under a user's `diff.relative`.
+        "-c",
+        "diff.relative=false",
+        "log",
+        "-z",
+        "--no-notes",
+        "--no-show-signature",
+        "--no-color",
+        "--format=%H",
+        "--name-only",
+        // A file's history follows it across renames; --follow takes exactly one path.
+        "--follow",
+        `--max-count=${count}`,
+        "HEAD",
+        "--",
+        filePath,
+      ],
+      {
+        maxOutputBytes: count * FOLLOWED_HISTORY_RECORD_MAX_BYTES,
+        appendTruncationMarker: true,
+      },
+    );
+    if (!walk.stdoutTruncated && walk.stdout.length > 0 && !walk.stdout.endsWith("\0")) {
+      return yield* reviewCommitError(cwd, "Could not read branch commit metadata.");
+    }
+    // Each commit is `<sha>\0`, then `\n<path>\0` when it names the file.
+    const entries: Array<{ sha: string; path?: string }> = [];
+    for (const token of walk.stdout.split("\0").slice(0, -1)) {
+      const entry = entries.at(-1);
+      if (token.startsWith("\n")) {
+        if (entry && entry.path === undefined) entry.path = token.slice(1);
+      } else if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(token)) {
+        entries.push({ sha: token });
+      }
+    }
+    // A cut walk may end between a commit and its path.
+    if (walk.stdoutTruncated) entries.pop();
+    const end = skip + REVIEW_HISTORY_COMMIT_LIMIT;
+    if (walk.stdoutTruncated && entries.length <= skip) {
+      return yield* reviewCommitError(cwd, "Branch commit metadata exceeds the response limit.");
+    }
+    return {
+      page: entries.slice(skip, end),
+      more: walk.stdoutTruncated || entries.length > end,
+    };
+  });
+
   const getReviewBranchCommits = Effect.fn("getReviewBranchCommits")(function* (
     input: ReviewBranchCommitsInput,
   ) {
@@ -5500,11 +5575,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ? { mergeBase: null }
       : yield* resolveReviewMergeBase(cwd, repository.currentBranch, input.baseRef);
     const limit = history ? REVIEW_HISTORY_COMMIT_LIMIT : REVIEW_BRANCH_COMMIT_LIMIT;
-    const followedSkip = history && input.path && input.skip ? input.skip : null;
+    const followed =
+      history && input.path
+        ? // A file path is relative to the folder the client works in, which may sit below the root.
+          yield* readFollowedFileHistory(input.cwd, input.path, input.skip ?? 0)
+        : null;
+    if (followed?.page.length === 0) return { commits: [], truncated: false };
     const result = yield* executeGit(
       "GitVcsDriver.getReviewBranchCommits",
-      // A file path is relative to the folder the client works in, which may sit below the root.
-      history && input.path ? input.cwd : cwd,
+      cwd,
       [
         "log",
         "-z",
@@ -5512,14 +5591,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--no-show-signature",
         ...(history ? (["--decorate=short"] as const) : []),
         history ? "--format=%H%x00%P%x00%D%x00%s%x00%cI" : "--format=%H%x00%s%x00%cI",
-        // `--skip` drops commits before `--follow` sees them, so a file's page reads its skipped
-        // commits too and leaves them out below.
-        `--max-count=${limit + 1 + (followedSkip ?? 0)}`,
-        ...(history && input.skip && !input.path ? [`--skip=${input.skip}`] : []),
-        // A file's history follows it across renames; --follow takes exactly one path.
-        ...(history && input.path ? ["--follow"] : []),
-        history ? "HEAD" : `${mergeBase}..HEAD`,
-        ...(history && input.path ? ["--", input.path] : []),
+        ...(followed
+          ? ["--no-walk=unsorted", ...followed.page.map((entry) => entry.sha), "--"]
+          : [
+              `--max-count=${limit + 1}`,
+              ...(history && input.skip ? [`--skip=${input.skip}`] : []),
+              history ? "HEAD" : `${mergeBase}..HEAD`,
+            ]),
       ],
       {
         maxOutputBytes: REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES,
@@ -5531,7 +5609,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     const fields = result.stdout.split("\0");
     const completeFieldCount = fields.length - 1;
-    let skipRemaining = followedSkip ?? 0;
     const stride = history ? 5 : 3;
     const commits: Array<{
       sha: string;
@@ -5539,6 +5616,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       committedAt: string;
       parents?: Array<string>;
       decorations?: Array<string>;
+      path?: string;
     }> = [];
     for (
       let index = 0;
@@ -5567,20 +5645,31 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             .map((decoration) => decoration.trim())
             .filter((decoration) => decoration.length > 0)
         : undefined;
-      if (skipRemaining > 0) {
-        skipRemaining -= 1;
-        continue;
-      }
+      const path = followed?.page[commits.length]?.path;
       commits.push({
         sha,
         subject: truncateReviewSubject(subject),
         committedAt,
         ...(parents ? { parents } : {}),
         ...(decorations ? { decorations } : {}),
+        ...(path !== undefined ? { path } : {}),
       });
     }
     if (result.stdoutTruncated && commits.length === 0) {
       return yield* reviewCommitError(cwd, "Branch commit metadata exceeds the response limit.");
+    }
+    if (followed) {
+      if (
+        commits.some((commit, index) => commit.sha !== followed.page[index]?.sha) ||
+        (!result.stdoutTruncated && commits.length !== followed.page.length)
+      ) {
+        return yield* reviewCommitError(cwd, "Could not read branch commit metadata.");
+      }
+      // A page the cap cut short says more follows; the next page starts after its last commit.
+      return {
+        commits,
+        truncated: followed.more || commits.length < followed.page.length,
+      };
     }
     return {
       commits: commits.slice(0, limit),
@@ -8034,12 +8123,121 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return parsePorcelainBlame(result.stdout, result.stdoutTruncated);
   });
 
+  // NTFS reaches .git through trailing dots/spaces, stream suffixes and GIT~1; compare uppercased names.
+  const isGitMetadataSegment = (segment: string) => {
+    const name = (segment.split(":")[0] ?? "").replace(/[. ]+$/, "").toUpperCase();
+    return name === ".GIT" || name === "GIT~1";
+  };
+
+  // `top`: the path is root-relative; `literal`: a name like `*` stages only itself.
+  const conflictPathspec = (filePath: string) => `:(top,literal)${filePath}`;
+
+  /** Root-relative paths with unmerged index stages, for a root-relative pathspec. */
+  const readUnmergedPaths = (operation: string, cwd: string, pathspec: string) =>
+    runGitStdout(operation, cwd, [
+      "ls-files",
+      "--unmerged",
+      "--full-name",
+      "-z",
+      "--",
+      pathspec,
+    ]).pipe(
+      Effect.map(
+        (stdout) =>
+          new Set(
+            stdout
+              .split("\u0000")
+              .filter((record) => record.length > 0)
+              .map((record) => record.slice(record.indexOf("\t") + 1)),
+          ),
+      ),
+    );
+
+  /**
+   * A conflict path is root-relative, as status reports it, and must be unmerged in the index
+   * before anything reads or writes it; nothing under `.git` ever is.
+   */
+  const assertConflictedFile = Effect.fn("GitVcsDriver.assertConflictedFile")(function* (
+    operation: string,
+    cwd: string,
+    filePath: string,
+  ) {
+    yield* assertRelativeFilePath(operation, cwd, filePath);
+    if (filePath.split(/[\\/]/).some(isGitMetadataSegment)) {
+      return yield* historyError(operation, cwd, "The file path must stay inside the repository.");
+    }
+    const worktreeRoot = (yield* resolveRepositoryPaths(cwd))?.worktreeRoot ?? null;
+    if (worktreeRoot === null) {
+      return yield* historyError(
+        operation,
+        cwd,
+        "Conflicts can only be resolved in a working tree.",
+      );
+    }
+    const unmerged = yield* readUnmergedPaths(operation, cwd, conflictPathspec(filePath));
+    if (!unmerged.has(filePath)) {
+      return yield* historyError(operation, cwd, "This file has no merge conflict.");
+    }
+    return worktreeRoot;
+  });
+
+  /**
+   * The conflicted file in the working tree, or null when its folder is gone. A folder link that
+   * leaves the worktree or enters `.git`, or a link as the file itself, is refused.
+   */
+  const resolveConflictWorkingPath = Effect.fn("GitVcsDriver.resolveConflictWorkingPath")(
+    function* (operation: string, cwd: string, worktreeRoot: string, filePath: string) {
+      const missingAsNull = (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+        throw error;
+      };
+      const resolved = yield* Effect.tryPromise({
+        try: async () => {
+          const realRoot = await NodeFS.promises.realpath(worktreeRoot);
+          const named = path.join(realRoot, filePath);
+          const realFolder = await NodeFS.promises
+            .realpath(path.dirname(named))
+            .catch(missingAsNull);
+          if (realFolder === null) return null;
+          const target = path.join(realFolder, path.basename(named));
+          const leaf = await NodeFS.promises.lstat(target).catch(missingAsNull);
+          return { realRoot, target, isLink: leaf?.isSymbolicLink() === true };
+        },
+        catch: (cause) =>
+          new GitCommandError({
+            operation,
+            command: "git",
+            cwd,
+            detail: "Could not open the conflicted file.",
+            cause,
+          }),
+      });
+      if (resolved === null) return null;
+      const relative = path.relative(resolved.realRoot, resolved.target);
+      if (
+        resolved.isLink ||
+        relative === "" ||
+        relative === ".." ||
+        relative.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relative) ||
+        relative.split(path.sep).some(isGitMetadataSegment)
+      ) {
+        return yield* historyError(
+          operation,
+          cwd,
+          "The file path must stay inside the repository.",
+        );
+      }
+      return resolved.target;
+    },
+  );
+
   const readStage = (cwd: string, stage: 1 | 2 | 3, filePath: string) =>
     executeGit(
       "GitVcsDriver.readConflict.stage",
       cwd,
-      // `./` reads the path from the cwd, as the client names it.
-      ["show", `:${stage}:./${filePath}`],
+      // Without `./`, Git reads the path from the repository root.
+      ["show", `:${stage}:${filePath}`],
       { allowNonZeroExit: true, maxOutputBytes: CONFLICT_SIDE_MAX_BYTES },
     ).pipe(
       Effect.map((result) =>
@@ -8054,7 +8252,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const readConflict: GitVcsDriver.GitVcsDriver["Service"]["readConflict"] = Effect.fn(
     "readConflict",
   )(function* (input) {
-    yield* assertRelativeFilePath("GitVcsDriver.readConflict", input.cwd, input.path);
+    const worktreeRoot = yield* assertConflictedFile(
+      "GitVcsDriver.readConflict",
+      input.cwd,
+      input.path,
+    );
     const [base, ours, theirs] = yield* Effect.all(
       [
         readStage(input.cwd, 1, input.path),
@@ -8063,15 +8265,28 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ],
       { concurrency: "unbounded" },
     );
-    const workingPath = path.resolve(input.cwd, input.path);
-    const current = yield* fileSystem.readFile(workingPath).pipe(
-      Effect.map((bytes) =>
-        bytes.length > CONFLICT_SIDE_MAX_BYTES || bytes.includes(0)
-          ? { text: null, unreadable: true }
-          : { text: new TextDecoder().decode(bytes), unreadable: false },
-      ),
-      Effect.orElseSucceed(() => ({ text: null, unreadable: false })),
+    const workingPath = yield* resolveConflictWorkingPath(
+      "GitVcsDriver.readConflict",
+      input.cwd,
+      worktreeRoot,
+      input.path,
     );
+    const bytes =
+      workingPath === null
+        ? null
+        : yield* Effect.promise(() =>
+            NodeFS.promises
+              .readFile(workingPath, {
+                flag: NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0),
+              })
+              .catch(() => null),
+          );
+    const current =
+      bytes === null
+        ? { text: null, unreadable: false }
+        : bytes.length > CONFLICT_SIDE_MAX_BYTES || bytes.includes(0)
+          ? { text: null, unreadable: true }
+          : { text: new TextDecoder().decode(bytes), unreadable: false };
     return {
       path: input.path,
       base: base.text,
@@ -8085,31 +8300,50 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const resolveConflict: GitVcsDriver.GitVcsDriver["Service"]["resolveConflict"] = Effect.fn(
     "resolveConflict",
   )(function* (input) {
-    yield* assertRelativeFilePath("GitVcsDriver.resolveConflict", input.cwd, input.path);
+    const worktreeRoot = yield* assertConflictedFile(
+      "GitVcsDriver.resolveConflict",
+      input.cwd,
+      input.path,
+    );
+    const pathspec = conflictPathspec(input.path);
     if (input.resolution._tag === "delete") {
       yield* runGit("GitVcsDriver.resolveConflict.remove", input.cwd, [
         "rm",
         "--quiet",
         "--ignore-unmatch",
         "--",
-        input.path,
+        pathspec,
       ]);
       return { path: input.path };
     }
-    const workingPath = path.resolve(input.cwd, input.path);
-    yield* fileSystem.writeFileString(workingPath, input.resolution.contents).pipe(
-      Effect.mapError(
-        (cause) =>
-          new GitCommandError({
-            operation: "GitVcsDriver.resolveConflict.write",
-            command: "git",
-            cwd: input.cwd,
-            detail: "Could not write the resolved file.",
-            cause,
-          }),
-      ),
+    const workingPath = yield* resolveConflictWorkingPath(
+      "GitVcsDriver.resolveConflict",
+      input.cwd,
+      worktreeRoot,
+      input.path,
     );
-    yield* runGit("GitVcsDriver.resolveConflict.add", input.cwd, ["add", "--", input.path]);
+    const contents = input.resolution.contents;
+    yield* Effect.tryPromise({
+      try: () =>
+        workingPath === null
+          ? Promise.reject(new Error("The conflicted file's folder no longer exists."))
+          : NodeFS.promises.writeFile(workingPath, contents, {
+              flag:
+                NodeFS.constants.O_WRONLY |
+                NodeFS.constants.O_CREAT |
+                NodeFS.constants.O_TRUNC |
+                (NodeFS.constants.O_NOFOLLOW ?? 0),
+            }),
+      catch: (cause) =>
+        new GitCommandError({
+          operation: "GitVcsDriver.resolveConflict.write",
+          command: "git",
+          cwd: input.cwd,
+          detail: "Could not write the resolved file.",
+          cause,
+        }),
+    });
+    yield* runGit("GitVcsDriver.resolveConflict.add", input.cwd, ["add", "--", pathspec]);
     return { path: input.path };
   });
 
@@ -8135,7 +8369,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           "No merge, rebase, cherry-pick, or revert is in progress.",
         );
       }
-      const result = yield* executeGit(
+      // `:/` is the whole worktree wherever cwd sits in it.
+      // Only whether any path is unmerged matters, so a huge conflict set must not hit the output cap.
+      const hasUnmergedPaths = executeGit(
+        operationName,
+        cwd,
+        ["ls-files", "--unmerged", "-z", "--", ":/"],
+        { maxOutputBytes: 4_096, appendTruncationMarker: true },
+      ).pipe(Effect.map((result) => result.stdout.length > 0));
+      if (step === "continue" && (yield* hasUnmergedPaths)) {
+        return yield* historyError(
+          operationName,
+          cwd,
+          "Resolve every conflicted file before continuing.",
+        );
+      }
+      const result = yield* executeGitWithStableDiagnostics(
         operationName,
         cwd,
         [inProgress.operation, `--${step}`],
@@ -8143,18 +8392,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { allowNonZeroExit: true, env: { GIT_EDITOR: "true" } },
       );
       const after = yield* readInProgressOperation(gitDir);
-      if (result.exitCode !== 0 && after !== null && after.operation === inProgress.operation) {
-        // A rebase that stops on its next conflict reports failure but moved on; say why it stopped.
+      // None were unmerged before, so new ones mean a continue moved on and stopped on the next conflict.
+      if (
+        result.exitCode !== 0 &&
+        after !== null &&
+        after.operation === inProgress.operation &&
+        (step === "abort" || !(yield* hasUnmergedPaths))
+      ) {
         const message = result.stderr.trim() || result.stdout.trim();
-        if (step === "abort" || !/conflict/i.test(message)) {
-          return yield* historyError(
-            operationName,
-            cwd,
-            message.length > 0
-              ? message.slice(0, 2_000)
-              : `Git could not ${step} the ${inProgress.operation}.`,
-          );
-        }
+        return yield* historyError(
+          operationName,
+          cwd,
+          message.length > 0
+            ? message.slice(0, 2_000)
+            : `Git could not ${step} the ${inProgress.operation}.`,
+        );
       }
       return { operation: inProgress.operation, finished: after === null };
     });

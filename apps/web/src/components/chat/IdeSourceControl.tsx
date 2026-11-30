@@ -370,7 +370,7 @@ export function IdeSourceControl(props: {
               emptyText={
                 history.error ?? (history.isPending ? gt("Loading commits") : gt("No commits"))
               }
-              onOpen={(sha) => showCommitDiff(sha)}
+              onOpen={(commit) => showCommitDiff(commit.sha)}
             />
           ) : (
             <FileHistory
@@ -378,7 +378,9 @@ export function IdeSourceControl(props: {
               cwd={props.cwd}
               disabled={props.threadRef === null}
               environmentId={props.environmentId}
-              onOpen={(sha) => showCommitDiff(sha, props.historyPath ?? undefined)}
+              onOpen={(commit) =>
+                showCommitDiff(commit.sha, commit.path ?? props.historyPath ?? undefined)
+              }
               path={props.historyPath}
             />
           )}
@@ -394,7 +396,7 @@ function GraphRows(props: {
   readonly commits: ReadonlyArray<HistoryCommit>;
   readonly disabled: boolean;
   readonly emptyText: string;
-  readonly onOpen: (sha: string) => void;
+  readonly onOpen: (commit: HistoryCommit) => void;
   /** Draws the line below the last row, where another page follows. */
   readonly continues?: boolean;
 }) {
@@ -410,7 +412,7 @@ function GraphRows(props: {
           className="flex w-full gap-2 rounded-md px-2 text-left hover:bg-foreground/10 disabled:pointer-events-none"
           data-ide-graph-commit={entry.sha}
           disabled={props.disabled}
-          onClick={() => props.onOpen(entry.sha)}
+          onClick={() => props.onOpen(entry)}
           type="button"
         >
           <span aria-hidden className="flex w-3 shrink-0 flex-col items-center">
@@ -431,24 +433,27 @@ function GraphRows(props: {
   });
 }
 
-const FILE_HISTORY_PAGE_SIZE = 40;
-
-/** One file's commits, a page at a time; each page is its own query, so earlier pages stay put. */
+/**
+ * One file's commits, a page at a time; each page is its own query, so earlier pages stay put. A
+ * page starts after the commits the earlier pages returned, since a page can come back short.
+ */
 function FileHistory(props: {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
   readonly path: string;
   readonly disabled: boolean;
-  readonly onOpen: (sha: string) => void;
+  readonly onOpen: (commit: HistoryCommit) => void;
 }) {
-  const [pageCount, setPageCount] = useState(1);
-  return Array.from({ length: pageCount }, (_, page) => (
+  const [skips, setSkips] = useState<ReadonlyArray<number>>([0]);
+  return skips.map((skip, page) => (
     <FileHistoryPage
-      key={page}
+      key={skip}
       {...props}
-      isLast={page === pageCount - 1}
-      onLoadMore={() => setPageCount((count) => count + 1)}
-      skip={page * FILE_HISTORY_PAGE_SIZE}
+      isLast={page === skips.length - 1}
+      onLoadMore={(nextSkip) =>
+        setSkips((current) => (current.includes(nextSkip) ? current : [...current, nextSkip]))
+      }
+      skip={skip}
     />
   ));
 }
@@ -460,8 +465,8 @@ function FileHistoryPage(props: {
   readonly skip: number;
   readonly disabled: boolean;
   readonly isLast: boolean;
-  readonly onOpen: (sha: string) => void;
-  readonly onLoadMore: () => void;
+  readonly onOpen: (commit: HistoryCommit) => void;
+  readonly onLoadMore: (nextSkip: number) => void;
 }) {
   const gt = useGT();
   const page = useEnvironmentQuery(
@@ -491,7 +496,11 @@ function FileHistoryPage(props: {
       />
       {props.isLast && more ? (
         <li className="px-2">
-          <Button onClick={props.onLoadMore} size="xs" variant="ghost">
+          <Button
+            onClick={() => props.onLoadMore(props.skip + commits.length)}
+            size="xs"
+            variant="ghost"
+          >
             {gt("Load more")}
           </Button>
         </li>
