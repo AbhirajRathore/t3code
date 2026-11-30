@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { ScrollArea } from "../ui/scroll-area";
 import { cn } from "../../lib/utils";
@@ -26,6 +27,7 @@ export function ThreadDetailsCard({
   handle,
   contentKey,
   onContextMenu,
+  statusHost,
   children,
 }: {
   threadRef: ScopedThreadRef;
@@ -34,6 +36,8 @@ export function ThreadDetailsCard({
   /** Changes when the set of rendered items changes, so cached heights are measured again. */
   contentKey: string;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
+  /** When set, the card docks into the workbench status bar instead of floating over the thread. */
+  statusHost?: HTMLElement | null;
   children: (density: "full" | "compact" | "essential") => ReactNode;
 }) {
   const gt = useGT();
@@ -114,6 +118,18 @@ export function ThreadDetailsCard({
     environmentId,
     threadId,
   ]);
+  if (statusHost !== undefined) {
+    if (statusHost === null) return null;
+    return createPortal(
+      <div
+        className="flex h-full min-w-max items-center [&_[data-thread-details-block]]:flex [&_[data-thread-details-block]]:w-auto [&_[data-thread-details-block]]:flex-row [&_[data-thread-details-block-id=automations]]:hidden [&_[data-thread-details-block-id=context]]:hidden [&_[data-thread-details-block-id=machineLoad]]:hidden [&_[data-thread-details-block-id=relationships]]:hidden [&_[data-thread-details-block-id=repositories]]:hidden [&_[data-thread-details-block-id=servers]]:hidden [&_[data-thread-details-block-id=tasks]]:hidden [&_[data-thread-details-block-id=usage]]:hidden [&_[data-thread-details-unit]]:flex [&_[data-thread-details-unit]]:w-auto [&_[data-thread-details-unit]]:shrink-0 [&_[data-thread-details-unit]]:flex-row [&_[data-thread-details-unit]]:border-0"
+        data-ide-status-items=""
+      >
+        {children("full")}
+      </div>,
+      statusHost,
+    );
+  }
   const card = (
     <div
       className={cn(

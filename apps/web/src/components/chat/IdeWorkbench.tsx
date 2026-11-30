@@ -3,6 +3,8 @@ import { useGT } from "gt-react";
 import { FileDiff, Files, Globe2, TerminalSquare } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
+import { isElectron } from "~/env";
+import { isMacPlatform } from "~/lib/utils";
 import FileBrowserPanel from "../files/FileBrowserPanel";
 import { Button } from "../ui/button";
 
@@ -23,9 +25,12 @@ export function IdeWorkbench(props: {
   readonly terminalAvailable: boolean;
   readonly terminal: ReactNode;
   readonly children: ReactNode;
+  readonly onStatusHost?: (node: HTMLDivElement | null, mounted: boolean) => void;
 }) {
   const gt = useGT();
   const [activity, setActivity] = useState<IdeActivity>("files");
+  // macOS traffic lights sit on top of the left edge. Drop the rail and file search below them.
+  const windowChrome = isElectron && isMacPlatform(navigator.platform);
   const showTree = activity === "files" && props.cwd !== null && props.projectName !== null;
   const activities = [
     {
@@ -68,55 +73,69 @@ export function IdeWorkbench(props: {
   ];
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1" data-ide-workbench="">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ide-workbench="">
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div
+          aria-label={gt("Workbench")}
+          className={
+            windowChrome
+              ? "flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border px-0 pt-(--workspace-topbar-height) pb-2"
+              : "flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border py-2"
+          }
+          data-ide-activity=""
+          role="toolbar"
+        >
+          {activities.map((item) => {
+            const Icon = item.icon;
+            return (
+              <Button
+                key={item.id}
+                aria-label={item.label}
+                aria-pressed={activity === item.id}
+                disabled={!item.available}
+                onClick={item.onClick}
+                size="icon-sm"
+                variant={activity === item.id ? "secondary" : "ghost"}
+              >
+                <Icon />
+              </Button>
+            );
+          })}
+        </div>
+        {showTree &&
+        props.environmentId !== null &&
+        props.cwd !== null &&
+        props.projectName !== null ? (
+          <div className="flex w-72 shrink-0 flex-col border-r border-border" data-ide-file-tree="">
+            {windowChrome ? (
+              <div aria-hidden className="h-(--workspace-topbar-height) shrink-0" />
+            ) : null}
+            <FileBrowserPanel
+              answersPanelFind={props.selectedPath === null}
+              cwd={props.cwd}
+              environmentId={props.environmentId}
+              onOpenFile={props.onOpenFile}
+              projectName={props.projectName}
+              selectedPath={props.selectedPath}
+              selectedPathRevealId={0}
+              workspaceMutationId={props.workspaceMutationId}
+            />
+          </div>
+        ) : null}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ide-editor="">
+            {props.children}
+          </div>
+          <div className="flex shrink-0 flex-col" data-ide-terminal="">
+            {props.terminal}
+          </div>
+        </div>
+      </div>
       <div
-        aria-label={gt("Workbench")}
-        className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border py-2"
-        data-ide-activity=""
-        role="toolbar"
-      >
-        {activities.map((item) => {
-          const Icon = item.icon;
-          return (
-            <Button
-              key={item.id}
-              aria-label={item.label}
-              aria-pressed={activity === item.id}
-              disabled={!item.available}
-              onClick={item.onClick}
-              size="icon-sm"
-              variant={activity === item.id ? "secondary" : "ghost"}
-            >
-              <Icon />
-            </Button>
-          );
-        })}
-      </div>
-      {showTree &&
-      props.environmentId !== null &&
-      props.cwd !== null &&
-      props.projectName !== null ? (
-        <div className="flex w-72 shrink-0 flex-col border-r border-border" data-ide-file-tree="">
-          <FileBrowserPanel
-            answersPanelFind={props.selectedPath === null}
-            cwd={props.cwd}
-            environmentId={props.environmentId}
-            onOpenFile={props.onOpenFile}
-            projectName={props.projectName}
-            selectedPath={props.selectedPath}
-            selectedPathRevealId={0}
-            workspaceMutationId={props.workspaceMutationId}
-          />
-        </div>
-      ) : null}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ide-editor="">
-          {props.children}
-        </div>
-        <div className="flex shrink-0 flex-col" data-ide-terminal="">
-          {props.terminal}
-        </div>
-      </div>
+        ref={(node) => props.onStatusHost?.(node, node !== null)}
+        className="flex h-8 min-h-8 shrink-0 items-center overflow-x-auto border-t border-border bg-background"
+        data-ide-status-bar=""
+      />
     </div>
   );
 }

@@ -212,8 +212,8 @@ export function AppearanceSettingsPanel() {
                   <SelectValue>{m(WORKSPACE_LAYOUT_LABELS[workspaceLayoutMode])}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="chat">{gt("Chat (default)")}</SelectItem>
-                  <SelectItem value="ide">{m(WORKSPACE_LAYOUT_LABELS.ide)}</SelectItem>
+                  <SelectItem value="chat">{m(WORKSPACE_LAYOUT_LABELS.chat)}</SelectItem>
+                  <SelectItem value="ide">{gt("IDE (default)")}</SelectItem>
                 </SelectPopup>
               </Select>
             </div>

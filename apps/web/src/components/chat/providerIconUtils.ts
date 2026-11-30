@@ -1,5 +1,5 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
-import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
+import { providerClients, resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 
 export type ModelEsque = {
   slug: string;
@@ -25,6 +25,26 @@ function stripLeadingQualifier(value: string, qualifier: string | null | undefin
 
   const pattern = new RegExp(`^${escapeRegExp(trimmedQualifier)}(?:\\s*[.:/-]\\s*|\\s+)`, "iu");
   return value.replace(pattern, "").trim() || value;
+}
+
+/** Provider name shown beside a model, such as Claude or Cursor. */
+export function providerListLabel(
+  driverKind: ProviderDriverKind | null | undefined,
+  fallback?: string | null,
+): string {
+  const label = driverKind ? providerClients.get(driverKind)?.label : undefined;
+  return label ?? fallback?.trim() ?? "";
+}
+
+export function modelLabelWithProvider(
+  modelLabel: string,
+  driverKind: ProviderDriverKind | null | undefined,
+  fallback?: string | null,
+): string {
+  const provider = providerListLabel(driverKind, fallback);
+  if (!provider) return modelLabel;
+  if (modelLabel.toLocaleLowerCase().startsWith(provider.toLocaleLowerCase())) return modelLabel;
+  return `${provider} ${modelLabel}`;
 }
 
 export function getDisplayModelName(

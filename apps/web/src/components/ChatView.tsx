@@ -794,6 +794,10 @@ export default function ChatView(props: ChatViewProps) {
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+  const [ideStatusHost, setIdeStatusHost] = useState<HTMLDivElement | null>(null);
+  const onIdeStatusHost = (node: HTMLDivElement | null, _mounted: boolean) => {
+    setIdeStatusHost((current) => (current === node ? current : node));
+  };
   const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
     useState<TerminalLaunchContext | null>(null);
@@ -4218,6 +4222,7 @@ export default function ChatView(props: ChatViewProps) {
               <ThreadDetailsPanel
                 anchor={threadPanelPopoverAnchorRef}
                 handle={threadPanelPopoverHandle}
+                {...(ideLayout ? { statusHost: ideStatusHost } : {})}
                 forceNewWorktree={multipleModelSelections !== null}
                 environmentId={activeThread.environmentId}
                 threadId={activeThread.id}
@@ -4402,6 +4407,7 @@ export default function ChatView(props: ChatViewProps) {
           onToggleTerminal={toggleTerminalVisibilityStable}
           projectName={activeProject?.title ?? null}
           selectedPath={selectedEditorPath}
+          onStatusHost={onIdeStatusHost}
           terminal={terminalDrawers}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           workspaceMutationId={workspaceMutationId}

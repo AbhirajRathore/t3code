@@ -1,7 +1,9 @@
 import { beforeEach } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
 
+import { writeLocalStorageValue } from "../src/hooks/useLocalStorage";
 import { initializeI18n } from "../src/i18n/initializeI18n";
+import { WorkspaceLayoutMode, WORKSPACE_LAYOUT_STORAGE_KEY } from "../src/workspaceLayoutMode";
 
 declare module "vite-plus/test/browser" {
   interface BrowserCommands {
@@ -20,6 +22,8 @@ declare module "vite-plus/test/browser" {
 // running and can move the mouse after its own afterEach.
 beforeEach(async () => {
   await commands.resetPointer();
+  // Product default is IDE. Browser tests cover the chat layout unless they opt in.
+  writeLocalStorageValue(WORKSPACE_LAYOUT_STORAGE_KEY, "chat", "chat", WorkspaceLayoutMode);
 });
 
 // The app initializes GT at startup; components using its hooks need the same here.

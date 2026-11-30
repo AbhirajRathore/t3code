@@ -8,7 +8,7 @@ export const WORKSPACE_LAYOUT_STORAGE_KEY = "t3code:workspace-layout";
 export const WorkspaceLayoutMode = Schema.Literals(["chat", "ide"]);
 export type WorkspaceLayoutMode = typeof WorkspaceLayoutMode.Type;
 
-export const DEFAULT_WORKSPACE_LAYOUT_MODE: WorkspaceLayoutMode = "chat";
+export const DEFAULT_WORKSPACE_LAYOUT_MODE: WorkspaceLayoutMode = "ide";
 
 export function useWorkspaceLayoutMode(): [
   WorkspaceLayoutMode,
