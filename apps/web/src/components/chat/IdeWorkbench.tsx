@@ -1,16 +1,26 @@
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { FileDiff, Files, GitBranch, Globe2, type LucideIcon, TerminalSquare } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import {
+  FileDiff,
+  Files,
+  GitBranch,
+  Globe2,
+  type LucideIcon,
+  Search,
+  TerminalSquare,
+} from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { isElectron } from "~/env";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { isMacPlatform } from "~/lib/utils";
 import FileBrowserPanel from "../files/FileBrowserPanel";
 import { Button } from "../ui/button";
+import { IdeSearchPanel } from "./IdeSearchPanel";
 import { IdeSidePanel } from "./IdeSidePanel";
 import { IdeSourceControl } from "./IdeSourceControl";
 import { type IdeSideActivity, nextIdeActivity, useIdeActivity } from "./ideWorkbenchActivity";
-import { subscribeIdeWorkbenchAction } from "./ideWorkbenchBus";
+import { type IdeWorkbenchAction, subscribeIdeWorkbenchAction } from "./ideWorkbenchBus";
 
 /** An activity-bar entry: side-bar activities switch the side bar, actions run once. */
 type IdeActivityItem =
@@ -38,7 +48,7 @@ export function IdeWorkbench(props: {
   readonly threadId: ThreadId | null;
   readonly selectedPath: string | null;
   readonly workspaceMutationId: string | null;
-  readonly onOpenFile: (relativePath: string) => void;
+  readonly onOpenFile: (relativePath: string, line?: number) => void;
   readonly onAddDiff: () => void;
   readonly onToggleTerminal: () => void;
   readonly onAddBrowser: () => void;
@@ -57,14 +67,22 @@ export function IdeWorkbench(props: {
   const windowChrome = isElectron && isMacPlatform(navigator.platform);
   const hasWorkspace = props.environmentId !== null && props.cwd !== null;
 
+  // Bumped by each "focus search" request so the search box takes focus even when already open.
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+
+  const handleAction = useStableCallback((action: IdeWorkbenchAction) => {
+    switch (action.type) {
+      case "show":
+        setActivity(action.activity);
+        return;
+      case "focus-search":
+        setActivity("search");
+        setSearchFocusRequest((current) => current + 1);
+        return;
+    }
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to workbench requests from shortcuts and the command palette for as long as the workbench is mounted
-  useEffect(
-    () =>
-      subscribeIdeWorkbenchAction((action) => {
-        if (action.type === "show") setActivity(action.activity);
-      }),
-    [setActivity],
-  );
+  useEffect(() => subscribeIdeWorkbenchAction(handleAction), [handleAction]);
 
   const items: ReadonlyArray<IdeActivityItem> = [
     {
@@ -73,6 +91,13 @@ export function IdeWorkbench(props: {
       icon: Files,
       label: gt("Explorer"),
       available: props.cwd !== null,
+    },
+    {
+      kind: "side",
+      id: "search",
+      icon: Search,
+      label: gt("Search"),
+      available: hasWorkspace,
     },
     {
       kind: "side",
@@ -125,6 +150,17 @@ export function IdeWorkbench(props: {
               selectedPath={props.selectedPath}
               selectedPathRevealId={0}
               workspaceMutationId={props.workspaceMutationId}
+            />
+          </IdeSidePanel>
+        );
+      case "search":
+        return (
+          <IdeSidePanel dataAttribute="data-ide-search-panel" windowChrome={windowChrome}>
+            <IdeSearchPanel
+              cwd={props.cwd}
+              environmentId={props.environmentId}
+              focusRequest={searchFocusRequest}
+              onOpenMatch={props.onOpenFile}
             />
           </IdeSidePanel>
         );
