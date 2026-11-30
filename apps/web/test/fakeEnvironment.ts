@@ -21,6 +21,7 @@ import {
   TurnItemId,
   WS_METHODS,
   WsRpcGroup,
+  type VcsStatusLocalResult,
   type VcsStatusStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -719,6 +720,35 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
       if (previous) handlers[method] = previous;
       else delete handlers[method];
     },
+  };
+}
+
+/**
+ * Answers the git status subscription with `local`, until disposed. `update` sends a later local
+ * status to every open subscription, and new subscriptions start from the newest one.
+ */
+export function answerVcsLocalStatus(local: VcsStatusLocalResult) {
+  let latest = local;
+  const queues = new Set<Queue.Queue<VcsStatusStreamEvent>>();
+  const answer = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
+    subscribe<VcsStatusStreamEvent>(
+      [{ _tag: "snapshot", local: latest, remote: null }],
+      (queue) => {
+        queues.add(queue);
+        return () => queues.delete(queue);
+      },
+    ),
+  );
+  return {
+    update: async (next: VcsStatusLocalResult) => {
+      latest = next;
+      await Promise.all(
+        [...queues].map((queue) =>
+          Effect.runPromise(Queue.offer(queue, { _tag: "localUpdated", local: next })),
+        ),
+      );
+    },
+    [Symbol.dispose]: () => answer[Symbol.dispose](),
   };
 }
 

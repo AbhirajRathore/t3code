@@ -81,6 +81,8 @@ export function IdeWorkbench(props: {
   // Bumped by each focus request so the box takes focus even when its side bar is already open.
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [commitFocusRequest, setCommitFocusRequest] = useState(0);
+  // A file whose history the Source Control graph shows instead of the branch's.
+  const [historyPath, setHistoryPath] = useState<string | null>(null);
   const gitSync = useIdeGitSync({
     environmentId: props.environmentId,
     cwd: props.cwd,
@@ -107,10 +109,20 @@ export function IdeWorkbench(props: {
       case "git-push":
         void gitSync.push();
         return;
+      case "show-file-history": {
+        const path = action.path ?? props.selectedPath;
+        if (path === null) return;
+        setHistoryPath(path);
+        setActivity("scm");
+        return;
+      }
+      case "toggle-blame":
+        // The editor tab owns blame; it listens for this itself.
+        return;
     }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to workbench requests from shortcuts and the command palette for as long as the workbench is mounted
-  useEffect(() => subscribeIdeWorkbenchAction(handleAction), [handleAction]);
+  useEffect(() => subscribeIdeWorkbenchAction(handleAction, { isWorkbench: true }), [handleAction]);
 
   const trackerScope =
     props.environmentId !== null && props.projectId !== undefined && props.threadRef !== null
@@ -228,6 +240,8 @@ export function IdeWorkbench(props: {
           <IdeSidePanel dataAttribute="data-ide-changes" windowChrome={windowChrome}>
             <IdeSourceControl
               commitFocusRequest={commitFocusRequest}
+              historyPath={historyPath}
+              onClearHistoryPath={() => setHistoryPath(null)}
               cwd={props.cwd}
               environmentId={props.environmentId}
               onOpenFile={props.onOpenFile}

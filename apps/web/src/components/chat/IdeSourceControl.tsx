@@ -4,19 +4,27 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProjectId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectId,
+  ReviewBranchCommitsResult,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
-import { ArrowDown, ArrowUp, FileText } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, FileText } from "lucide-react";
 import { useState } from "react";
 
 import { useDiffPanelStore } from "~/diffPanelStore";
 import { m } from "~/i18n/messages";
+import { readLocalApi } from "~/localApi";
 import { randomUUID } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { reviewEnvironment } from "~/state/review";
 import { useEnvironmentQuery } from "~/state/query";
 import { useGitStackedAction, useVcsPullAction } from "~/state/sourceControlActions";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { vcsEnvironment } from "~/state/vcs";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -31,6 +39,9 @@ export function IdeSourceControl(props: {
   readonly projectId?: ProjectId;
   /** Changes each time the palette asks for the commit message box, so it takes focus. */
   readonly commitFocusRequest: number;
+  /** Shows one file's history in the Graph section instead of the branch's. */
+  readonly historyPath: string | null;
+  readonly onClearHistoryPath: () => void;
   readonly onOpenFile: (relativePath: string) => void;
 }) {
   const gt = useGT();
@@ -74,6 +85,44 @@ export function IdeSourceControl(props: {
   const aheadCount = status.data?.aheadCount ?? 0;
   const behindCount = status.data?.behindCount ?? 0;
   const syncBusy = sync.isPending || commit.isPending;
+  const operation = status.data?.workingTree.operation ?? null;
+  const operationStep = status.data?.workingTree.operationStep ?? null;
+  const conflictedFiles = files.filter((file) => file.conflicted === true);
+  const continueOperation = useAtomCommand(vcsEnvironment.continueOperation, {
+    reportFailure: false,
+  });
+  const abortOperation = useAtomCommand(vcsEnvironment.abortOperation, { reportFailure: false });
+  const [operationPending, setOperationPending] = useState(false);
+
+  const runOperation = async (step: "continue" | "abort") => {
+    if (step === "abort") {
+      const confirmed = await readLocalApi()?.dialogs.confirm(abortQuestion(operation, gt), {
+        variant: "destructive",
+      });
+      if (!confirmed) return;
+    }
+    setOperationPending(true);
+    const run = step === "continue" ? continueOperation : abortOperation;
+    const result = await run({ environmentId: props.environmentId, input: { cwd: props.cwd } });
+    setOperationPending(false);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        toastManager.add({
+          type: "error",
+          title: step === "continue" ? gt("Could not continue") : gt("Could not abort"),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+        });
+      }
+      return;
+    }
+    history.refresh();
+  };
+
+  const openConflict = (path: string) => {
+    if (props.threadRef === null) return;
+    useRightPanelStore.getState().openConflict(props.threadRef, path);
+  };
 
   const submit = async () => {
     const commitMessage = message.trim();
@@ -108,9 +157,9 @@ export function IdeSourceControl(props: {
     useRightPanelStore.getState().open(props.threadRef, "diff");
   };
 
-  const showCommitDiff = (sha: string) => {
+  const showCommitDiff = (sha: string, filePath?: string) => {
     if (props.threadRef === null) return;
-    useDiffPanelStore.getState().selectCommit(props.threadRef, sha);
+    useDiffPanelStore.getState().selectCommit(props.threadRef, sha, filePath);
     useRightPanelStore.getState().open(props.threadRef, "diff");
   };
 
@@ -145,8 +194,67 @@ export function IdeSourceControl(props: {
             {aheadCount > 0 ? <span className="tabular-nums">{aheadCount}</span> : null}
           </Button>
         </div>
+        {operation !== null ? (
+          <div
+            className="mx-3 my-2 flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs"
+            data-ide-operation={operation}
+          >
+            <span className="font-medium">
+              {operationStep
+                ? gt("Rebasing {current} of {total}", {
+                    current: operationStep.current,
+                    total: operationStep.total,
+                  })
+                : gt("{operation} in progress", { operation: operationLabel(operation, gt) })}
+            </span>
+            {conflictedFiles.length > 0 ? (
+              <span className="text-muted-foreground">
+                {gt(
+                  "{count, plural, one {Resolve # conflicted file to continue.} other {Resolve # conflicted files to continue.}}",
+                  { count: conflictedFiles.length },
+                )}
+              </span>
+            ) : null}
+            <div className="flex gap-1">
+              <Button
+                disabled={operationPending || conflictedFiles.length > 0 || !commit.isAllowed}
+                onClick={() => void runOperation("continue")}
+                size="xs"
+              >
+                {gt("Continue")}
+              </Button>
+              <Button
+                disabled={operationPending || !commit.isAllowed}
+                onClick={() => void runOperation("abort")}
+                size="xs"
+                variant="ghost"
+              >
+                {gt("Abort")}
+              </Button>
+            </div>
+            {conflictedFiles.length > 0 ? (
+              <ul aria-label={gt("Merge changes")} className="flex flex-col">
+                {conflictedFiles.map((file) => (
+                  <li key={file.path}>
+                    <button
+                      className="flex w-full items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-foreground/10"
+                      data-ide-conflict={file.path}
+                      onClick={() => openConflict(file.path)}
+                      type="button"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{file.path}</span>
+                      <span className="shrink-0 text-warning">{gt("Conflict")}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
         <form
           className="flex flex-col gap-2 px-3 py-2"
+          // While a merge or rebase is open, Continue finishes it instead of a commit.
+          hidden={operation !== null}
           onSubmit={(event) => {
             event.preventDefault();
             void submit();
@@ -237,48 +345,188 @@ export function IdeSourceControl(props: {
         </ul>
       </section>
       <section className="flex min-h-0 flex-1 flex-col">
-        <h2 className="px-3 pt-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-          {gt("Graph")}
-        </h2>
-        <ol className="min-h-0 flex-1 overflow-y-auto px-1 py-2">
-          {(history.data?.commits.length ?? 0) === 0 ? (
-            <li className="px-2 text-xs text-muted-foreground">
-              {history.error ?? (history.isPending ? gt("Loading commits") : gt("No commits"))}
-            </li>
+        <div className="flex items-center gap-1 px-3 pt-2">
+          {props.historyPath !== null ? (
+            <Button
+              aria-label={gt("Back to the branch graph")}
+              onClick={props.onClearHistoryPath}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <ArrowLeft />
+            </Button>
+          ) : null}
+          <h2 className="min-w-0 flex-1 truncate text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            {props.historyPath !== null
+              ? gt("History: {path}", { path: props.historyPath })
+              : gt("Graph")}
+          </h2>
+        </div>
+        <ol className="min-h-0 flex-1 overflow-y-auto px-1 py-2" data-ide-graph="">
+          {props.historyPath === null ? (
+            <GraphRows
+              commits={history.data?.commits ?? []}
+              disabled={props.threadRef === null}
+              emptyText={
+                history.error ?? (history.isPending ? gt("Loading commits") : gt("No commits"))
+              }
+              onOpen={(sha) => showCommitDiff(sha)}
+            />
           ) : (
-            history.data?.commits.map((entry, index, commits) => {
-              const badge = graphBadge(entry.decorations);
-              const last = index === commits.length - 1;
-              return (
-                <li key={entry.sha}>
-                  <button
-                    className="flex w-full gap-2 rounded-md px-2 text-left hover:bg-foreground/10 disabled:pointer-events-none"
-                    data-ide-graph-commit={entry.sha}
-                    disabled={props.threadRef === null}
-                    onClick={() => showCommitDiff(entry.sha)}
-                    type="button"
-                  >
-                    <span aria-hidden className="flex w-3 shrink-0 flex-col items-center">
-                      <span className="mt-1 size-2 shrink-0 rounded-full bg-primary" />
-                      {last ? null : <span className="w-px flex-1 bg-border" />}
-                    </span>
-                    <span className="flex min-w-0 flex-1 items-baseline gap-2 pb-2">
-                      <span className="min-w-0 flex-1 truncate text-xs">{entry.subject}</span>
-                      {badge ? (
-                        <span className="shrink-0 rounded-full bg-primary/15 px-1.5 text-xs text-primary">
-                          {badge}
-                        </span>
-                      ) : null}
-                    </span>
-                  </button>
-                </li>
-              );
-            })
+            <FileHistory
+              key={props.historyPath}
+              cwd={props.cwd}
+              disabled={props.threadRef === null}
+              environmentId={props.environmentId}
+              onOpen={(sha) => showCommitDiff(sha, props.historyPath ?? undefined)}
+              path={props.historyPath}
+            />
           )}
         </ol>
       </section>
     </div>
   );
+}
+
+type HistoryCommit = ReviewBranchCommitsResult["commits"][number];
+
+function GraphRows(props: {
+  readonly commits: ReadonlyArray<HistoryCommit>;
+  readonly disabled: boolean;
+  readonly emptyText: string;
+  readonly onOpen: (sha: string) => void;
+  /** Draws the line below the last row, where another page follows. */
+  readonly continues?: boolean;
+}) {
+  if (props.commits.length === 0) {
+    return <li className="px-2 text-xs text-muted-foreground">{props.emptyText}</li>;
+  }
+  return props.commits.map((entry, index, commits) => {
+    const badge = graphBadge(entry.decorations);
+    const last = index === commits.length - 1 && props.continues !== true;
+    return (
+      <li key={entry.sha}>
+        <button
+          className="flex w-full gap-2 rounded-md px-2 text-left hover:bg-foreground/10 disabled:pointer-events-none"
+          data-ide-graph-commit={entry.sha}
+          disabled={props.disabled}
+          onClick={() => props.onOpen(entry.sha)}
+          type="button"
+        >
+          <span aria-hidden className="flex w-3 shrink-0 flex-col items-center">
+            <span className="mt-1 size-2 shrink-0 rounded-full bg-primary" />
+            {last ? null : <span className="w-px flex-1 bg-border" />}
+          </span>
+          <span className="flex min-w-0 flex-1 items-baseline gap-2 pb-2">
+            <span className="min-w-0 flex-1 truncate text-xs">{entry.subject}</span>
+            {badge ? (
+              <span className="shrink-0 rounded-full bg-primary/15 px-1.5 text-xs text-primary">
+                {badge}
+              </span>
+            ) : null}
+          </span>
+        </button>
+      </li>
+    );
+  });
+}
+
+const FILE_HISTORY_PAGE_SIZE = 40;
+
+/** One file's commits, a page at a time; each page is its own query, so earlier pages stay put. */
+function FileHistory(props: {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly path: string;
+  readonly disabled: boolean;
+  readonly onOpen: (sha: string) => void;
+}) {
+  const [pageCount, setPageCount] = useState(1);
+  return Array.from({ length: pageCount }, (_, page) => (
+    <FileHistoryPage
+      key={page}
+      {...props}
+      isLast={page === pageCount - 1}
+      onLoadMore={() => setPageCount((count) => count + 1)}
+      skip={page * FILE_HISTORY_PAGE_SIZE}
+    />
+  ));
+}
+
+function FileHistoryPage(props: {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly path: string;
+  readonly skip: number;
+  readonly disabled: boolean;
+  readonly isLast: boolean;
+  readonly onOpen: (sha: string) => void;
+  readonly onLoadMore: () => void;
+}) {
+  const gt = useGT();
+  const page = useEnvironmentQuery(
+    reviewEnvironment.branchCommits({
+      environmentId: props.environmentId,
+      input: {
+        cwd: props.cwd,
+        scope: "history",
+        path: props.path,
+        ...(props.skip > 0 ? { skip: props.skip } : {}),
+      },
+    }),
+  );
+  const commits = page.data?.commits ?? [];
+  const more = page.data?.truncated === true;
+  return (
+    <>
+      <GraphRows
+        commits={commits}
+        continues={more}
+        disabled={props.disabled}
+        emptyText={
+          page.error ??
+          (page.isPending ? gt("Loading commits") : props.skip === 0 ? gt("No commits") : "")
+        }
+        onOpen={props.onOpen}
+      />
+      {props.isLast && more ? (
+        <li className="px-2">
+          <Button onClick={props.onLoadMore} size="xs" variant="ghost">
+            {gt("Load more")}
+          </Button>
+        </li>
+      ) : null}
+    </>
+  );
+}
+
+/** A whole sentence per operation, so each language can word it naturally. */
+function abortQuestion(operation: string | null, gt: ReturnType<typeof useGT>): string {
+  switch (operation) {
+    case "merge":
+      return gt("Abort the merge? Changes made while resolving it are discarded.");
+    case "rebase":
+      return gt("Abort the rebase? The branch goes back to where it was before the rebase.");
+    case "cherry-pick":
+      return gt("Abort the cherry-pick? Changes made while resolving it are discarded.");
+    default:
+      return gt("Abort the revert? Changes made while resolving it are discarded.");
+  }
+}
+
+function operationLabel(operation: string | null, gt: ReturnType<typeof useGT>): string {
+  switch (operation) {
+    case "merge":
+      return gt("Merge");
+    case "rebase":
+      return gt("Rebase");
+    case "cherry-pick":
+      return gt("Cherry-pick");
+    case "revert":
+      return gt("Revert");
+    default:
+      return gt("Operation");
+  }
 }
 
 const focusElement = (element: HTMLElement | null) => {

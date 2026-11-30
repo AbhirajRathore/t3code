@@ -6,7 +6,10 @@ export type IdeWorkbenchAction =
   | { readonly type: "focus-search" }
   | { readonly type: "focus-commit" }
   | { readonly type: "git-pull" }
-  | { readonly type: "git-push" };
+  | { readonly type: "git-push" }
+  /** No path means the file open in the editor. */
+  | { readonly type: "show-file-history"; readonly path?: string }
+  | { readonly type: "toggle-blame" };
 
 const EVENT_NAME = "t3code:ide-workbench-action";
 
@@ -22,18 +25,24 @@ export function dispatchIdeWorkbenchAction(action: IdeWorkbenchAction): void {
   window.dispatchEvent(new CustomEvent<IdeWorkbenchAction>(EVENT_NAME, { detail: action }));
 }
 
+/**
+ * Listens for workbench requests. Only the workbench itself passes `isWorkbench`, which is what
+ * tells shortcuts a workbench is there to answer; other listeners, such as an editor tab, do not.
+ */
 export function subscribeIdeWorkbenchAction(
   listener: (action: IdeWorkbenchAction) => void,
+  options?: { readonly isWorkbench?: boolean },
 ): () => void {
   if (typeof window === "undefined") return () => {};
+  const isWorkbench = options?.isWorkbench === true;
   const handler = (event: Event) => {
     const detail = (event as CustomEvent<IdeWorkbenchAction>).detail;
     if (detail && typeof detail === "object") listener(detail);
   };
-  mountedWorkbenches += 1;
+  if (isWorkbench) mountedWorkbenches += 1;
   window.addEventListener(EVENT_NAME, handler);
   return () => {
-    mountedWorkbenches -= 1;
+    if (isWorkbench) mountedWorkbenches -= 1;
     window.removeEventListener(EVENT_NAME, handler);
   };
 }

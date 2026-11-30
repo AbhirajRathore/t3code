@@ -6,6 +6,8 @@ import {
   FilesIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
+  HistoryIcon,
+  UserRoundSearchIcon,
   SearchIcon,
 } from "lucide-react";
 
@@ -76,6 +78,20 @@ export function useCommandPaletteIdeItems(): ReadonlyArray<CommandPaletteActionI
       ["git", "commit", "message", "source control"],
       <GitCommitHorizontalIcon className={ITEM_ICON_CLASS} />,
       () => dispatchIdeWorkbenchAction({ type: "focus-commit" }),
+    ),
+    item(
+      "file-history",
+      gt("Git: Open file history"),
+      ["git", "history", "log", "file history", "timeline"],
+      <HistoryIcon className={ITEM_ICON_CLASS} />,
+      () => dispatchIdeWorkbenchAction({ type: "show-file-history" }),
+    ),
+    item(
+      "toggle-blame",
+      gt("Git: Toggle blame"),
+      ["git", "blame", "annotate", "who changed", "author"],
+      <UserRoundSearchIcon className={ITEM_ICON_CLASS} />,
+      () => dispatchIdeWorkbenchAction({ type: "toggle-blame" }),
     ),
     item(
       "git-pull",

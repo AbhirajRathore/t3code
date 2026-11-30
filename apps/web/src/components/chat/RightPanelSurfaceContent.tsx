@@ -12,6 +12,7 @@ import type {
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
+import { ConflictResolver } from "./ConflictResolver";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
@@ -185,6 +186,17 @@ export function RightPanelSurfaceContent(props: {
         />
       );
     }
+    case "conflict":
+      return props.files.workspaceRoot === undefined ? null : (
+        <ConflictResolver
+          key={surface.id}
+          cwd={props.files.workspaceRoot}
+          environmentId={props.environmentId}
+          path={surface.path}
+          surfaceId={surface.id}
+          threadRef={threadRef}
+        />
+      );
     case "issue":
       if (!props.pullRequest.capabilityKnown) return <PullRequestDetailGhost />;
       if (!props.issuesSupported) {

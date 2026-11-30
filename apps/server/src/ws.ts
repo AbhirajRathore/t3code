@@ -3462,6 +3462,15 @@ export const layerWsRpc = (
                 refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true }), Effect.as(result)),
             }),
           ),
+        [WS_METHODS.vcsReadConflict]: (input) => gitWorkflow.readConflict(input),
+        [WS_METHODS.vcsResolveConflict]: (input) =>
+          gitWorkflow.resolveConflict(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+        [WS_METHODS.vcsContinueOperation]: (input) =>
+          gitWorkflow
+            .continueOperation(input.cwd)
+            .pipe(Effect.ensuring(refreshGitStatus(input.cwd))),
+        [WS_METHODS.vcsAbortOperation]: (input) =>
+          gitWorkflow.abortOperation(input.cwd).pipe(Effect.ensuring(refreshGitStatus(input.cwd))),
         [WS_METHODS.gitRunStackedAction]: (input) =>
           Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
             gitWorkflow
@@ -3583,6 +3592,7 @@ export const layerWsRpc = (
         [WS_METHODS.vcsInit]: (input) =>
           vcsProvisioning.initRepository(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
+        [WS_METHODS.reviewGetBlame]: (input) => review.getBlame(input),
         [WS_METHODS.reviewGetDiffPreview]: (input) => review.getDiffPreview(input),
         [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
         [WS_METHODS.terminalOpen]: (input) =>

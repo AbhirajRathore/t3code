@@ -48,7 +48,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
-import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
+import { FolderTree, Globe2, UserRoundSearchIcon, WrapTextIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import {
   lazy,
@@ -141,6 +141,8 @@ import {
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
+import { BlameView } from "./BlameView";
+import { type IdeWorkbenchAction, subscribeIdeWorkbenchAction } from "../chat/ideWorkbenchBus";
 import {
   changeFileSaveSession,
   flushFileSaveSession,
@@ -1338,6 +1340,13 @@ function FilePreviewPanelContent({
   const { resolvedTheme } = useTheme();
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
+  // Blame replaces the editor with who last changed each line, until toggled off.
+  const [blameOpen, setBlameOpen] = useState(false);
+  const toggleBlameFromPalette = useStableCallback((action: IdeWorkbenchAction) => {
+    if (action.type === "toggle-blame") setBlameOpen((open) => !open);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the palette's blame toggle while this file is shown
+  useEffect(() => subscribeIdeWorkbenchAction(toggleBlameFromPalette), [toggleBlameFromPalette]);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -1605,6 +1614,10 @@ function FilePreviewPanelContent({
         )
       : NO_FILE_REVISION_ATOM,
   );
+  // Blame reads Git's record of a workspace text file, so attachments and host files have none.
+  const canBlame =
+    copyableContents !== null && attachment === undefined && !isHostFile && relativePath !== null;
+  const blameShown = blameOpen && canBlame;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the breadcrumb DOM so the deepest and current crumbs are in view after commit
   useEffect(() => {
@@ -1742,6 +1755,15 @@ function FilePreviewPanelContent({
               <WrapTextIcon className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
+          {canBlame ? (
+            <FileSurfaceAction
+              label={blameOpen ? gt("Hide blame") : gt("Show blame")}
+              pressed={blameOpen}
+              onPress={() => setBlameOpen(!blameOpen)}
+            >
+              <UserRoundSearchIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
           {copyableContents !== null ? (
             <FileSurfaceAction
               label={isCopied ? gt("Copied") : gt("Copy contents")}
@@ -1820,7 +1842,16 @@ function FilePreviewPanelContent({
               onFocus={() => queueMicrotask(focusEditorFromContent)}
             />
           ) : null}
-          {isFolder ? null : relativePath && attachment ? (
+          {blameShown ? (
+            <BlameView
+              key={`${environmentId}:${cwd}:${relativePath}`}
+              contents={copyableContents}
+              cwd={cwd}
+              environmentId={environmentId}
+              path={relativePath}
+              threadRef={threadRef}
+            />
+          ) : isFolder ? null : relativePath && attachment ? (
             <AttachmentFilePreview
               key={`${environmentId}:${attachment.id}`}
               name={attachment.name}

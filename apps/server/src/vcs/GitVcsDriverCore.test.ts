@@ -3798,6 +3798,209 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("follows one file's history across a rename, a page at a time", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* writeTextFile(cwd, "notes.md", "one\n");
+        yield* git(cwd, ["add", "notes.md"]);
+        yield* git(cwd, ["commit", "-m", "add notes"]);
+        yield* writeTextFile(cwd, "other.md", "unrelated\n");
+        yield* git(cwd, ["add", "other.md"]);
+        yield* git(cwd, ["commit", "-m", "add other"]);
+        yield* git(cwd, ["mv", "notes.md", "docs.md"]);
+        yield* git(cwd, ["commit", "-m", "rename notes"]);
+
+        const history = yield* driver.getReviewBranchCommits({
+          cwd,
+          scope: "history",
+          path: "docs.md",
+        });
+        assert.deepStrictEqual(
+          history.commits.map((commit) => commit.subject),
+          ["rename notes", "add notes"],
+        );
+        const nextPage = yield* driver.getReviewBranchCommits({
+          cwd,
+          scope: "history",
+          path: "docs.md",
+          skip: 1,
+        });
+        assert.deepStrictEqual(
+          nextPage.commits.map((commit) => commit.subject),
+          ["add notes"],
+        );
+      }),
+    );
+
+    it.effect("blames committed lines and marks uncommitted ones", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* writeTextFile(cwd, "a.txt", "first\nsecond\nthird\n");
+        yield* git(cwd, ["add", "a.txt"]);
+        yield* git(cwd, ["commit", "-m", "write a"]);
+        yield* writeTextFile(cwd, "a.txt", "first\nchanged\nthird\n");
+
+        const blame = yield* driver.getReviewBlame({ cwd, path: "a.txt" });
+        assert.deepStrictEqual(
+          blame.ranges.map((range) => [range.startLine, range.lineCount]),
+          [
+            [1, 1],
+            [2, 1],
+            [3, 1],
+          ],
+        );
+        const commitsBySha = new Map(blame.commits.map((commit) => [commit.sha, commit]));
+        const [first, second, third] = blame.ranges.map((range) => commitsBySha.get(range.sha));
+        assert.strictEqual(first?.summary, "write a");
+        assert.strictEqual(first?.uncommitted, false);
+        assert.ok(first?.authorTime.endsWith("Z"));
+        assert.strictEqual(second?.uncommitted, true);
+        assert.strictEqual(third?.sha, first?.sha);
+
+        const escape = yield* driver
+          .getReviewBlame({ cwd, path: "../outside.txt" })
+          .pipe(Effect.flip);
+        assert.strictEqual(escape._tag, "GitCommandError");
+      }),
+    );
+
+    it.effect("reports a merge conflict, resolves it, and continues the merge", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* writeTextFile(cwd, "shared.txt", "base\n");
+        yield* git(cwd, ["add", "shared.txt"]);
+        yield* git(cwd, ["commit", "-m", "base"]);
+        yield* git(cwd, ["checkout", "-b", "feature"]);
+        yield* writeTextFile(cwd, "shared.txt", "feature\n");
+        yield* git(cwd, ["commit", "-am", "feature change"]);
+        yield* git(cwd, ["checkout", initialBranch]);
+        yield* writeTextFile(cwd, "shared.txt", "main\n");
+        yield* git(cwd, ["commit", "-am", "main change"]);
+        const merge = yield* driver.execute({
+          operation: "GitVcsDriver.test.merge",
+          cwd,
+          args: ["merge", "feature"],
+          allowNonZeroExit: true,
+          timeoutMs: 10_000,
+        });
+        assert.notStrictEqual(merge.exitCode, 0);
+
+        const status = yield* driver.statusDetailsLocal(cwd);
+        assert.strictEqual(status.workingTree.operation, "merge");
+        assert.deepStrictEqual(
+          status.workingTree.files.filter((file) => file.conflicted).map((file) => file.path),
+          ["shared.txt"],
+        );
+
+        const conflict = yield* driver.readConflict({ cwd, path: "shared.txt" });
+        assert.strictEqual(conflict.base, "base\n");
+        assert.strictEqual(conflict.ours, "main\n");
+        assert.strictEqual(conflict.theirs, "feature\n");
+        assert.ok(conflict.current?.includes("<<<<<<<"));
+        assert.strictEqual(conflict.unreadable, false);
+
+        yield* driver.resolveConflict({
+          cwd,
+          path: "shared.txt",
+          resolution: { _tag: "contents", contents: "main and feature\n" },
+        });
+        const resolved = yield* driver.statusDetailsLocal(cwd);
+        assert.ok(!resolved.workingTree.files.some((file) => file.conflicted));
+
+        const result = yield* driver.continueOperation(cwd);
+        assert.deepStrictEqual(result, { operation: "merge", finished: true });
+        const after = yield* driver.statusDetailsLocal(cwd);
+        assert.strictEqual(after.workingTree.operation, undefined);
+        assert.strictEqual(yield* git(cwd, ["show", "HEAD:shared.txt"]), "main and feature");
+        assert.strictEqual(
+          (yield* git(cwd, ["rev-list", "--parents", "-n", "1", "HEAD"])).split(" ").length,
+          3,
+        );
+      }),
+    );
+
+    it.effect("shows a rebase's progress and aborts it back to where it started", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* writeTextFile(cwd, "shared.txt", "base\n");
+        yield* git(cwd, ["add", "shared.txt"]);
+        yield* git(cwd, ["commit", "-m", "base"]);
+        yield* git(cwd, ["checkout", "-b", "feature"]);
+        yield* writeTextFile(cwd, "shared.txt", "feature\n");
+        yield* git(cwd, ["commit", "-am", "feature change"]);
+        yield* writeTextFile(cwd, "extra.txt", "extra\n");
+        yield* git(cwd, ["add", "extra.txt"]);
+        yield* git(cwd, ["commit", "-m", "feature extra"]);
+        const before = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["checkout", initialBranch]);
+        yield* writeTextFile(cwd, "shared.txt", "main\n");
+        yield* git(cwd, ["commit", "-am", "main change"]);
+        yield* git(cwd, ["checkout", "feature"]);
+        const rebase = yield* driver.execute({
+          operation: "GitVcsDriver.test.rebase",
+          cwd,
+          args: ["rebase", initialBranch],
+          allowNonZeroExit: true,
+          timeoutMs: 10_000,
+        });
+        assert.notStrictEqual(rebase.exitCode, 0);
+
+        const status = yield* driver.statusDetailsLocal(cwd);
+        assert.strictEqual(status.workingTree.operation, "rebase");
+        assert.deepStrictEqual(status.workingTree.operationStep, { current: 1, total: 2 });
+
+        const result = yield* driver.abortOperation(cwd);
+        assert.deepStrictEqual(result, { operation: "rebase", finished: true });
+        assert.strictEqual(yield* git(cwd, ["rev-parse", "HEAD"]), before);
+        const none = yield* driver.abortOperation(cwd).pipe(Effect.flip);
+        assert.strictEqual(none._tag, "GitCommandError");
+      }),
+    );
+
+    it.effect("reports a cherry-pick conflict and resolves a deleted side", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* writeTextFile(cwd, "gone.txt", "base\n");
+        yield* git(cwd, ["add", "gone.txt"]);
+        yield* git(cwd, ["commit", "-m", "base"]);
+        yield* git(cwd, ["checkout", "-b", "feature"]);
+        yield* writeTextFile(cwd, "gone.txt", "edited on feature\n");
+        yield* git(cwd, ["commit", "-am", "edit gone"]);
+        const pick = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["checkout", initialBranch]);
+        yield* git(cwd, ["rm", "--quiet", "gone.txt"]);
+        yield* git(cwd, ["commit", "-m", "remove gone"]);
+        const cherryPick = yield* driver.execute({
+          operation: "GitVcsDriver.test.cherryPick",
+          cwd,
+          args: ["cherry-pick", pick],
+          allowNonZeroExit: true,
+          timeoutMs: 10_000,
+        });
+        assert.notStrictEqual(cherryPick.exitCode, 0);
+
+        const status = yield* driver.statusDetailsLocal(cwd);
+        assert.strictEqual(status.workingTree.operation, "cherry-pick");
+        const conflict = yield* driver.readConflict({ cwd, path: "gone.txt" });
+        assert.strictEqual(conflict.ours, null);
+        assert.strictEqual(conflict.theirs, "edited on feature\n");
+
+        yield* driver.resolveConflict({ cwd, path: "gone.txt", resolution: { _tag: "delete" } });
+        const resolved = yield* driver.statusDetailsLocal(cwd);
+        assert.ok(!resolved.workingTree.files.some((file) => file.conflicted));
+      }),
+    );
+
     it.effect("keeps selected commit subjects equal to the branch list", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

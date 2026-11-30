@@ -49,6 +49,7 @@ import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
 import { useFileDownload } from "./useFileDownload";
 import { NewEntryDialog, type NewEntryRequest } from "./NewEntryDialog";
+import { dispatchIdeWorkbenchAction, isIdeWorkbenchMounted } from "../chat/ideWorkbenchBus";
 import {
   useWorkspaceEntryActions,
   type WorkspaceEntryActionsConfig,
@@ -286,6 +287,9 @@ export default function FileBrowserPanel({
             { id: "copy-path", label: gt("Copy path") },
             { id: "copy-mention", label: gt("Copy mention") },
             { id: "add-to-chat", label: gt("Add to chat") },
+            ...(item.kind !== "directory" && isIdeWorkbenchMounted()
+              ? [{ id: "file-history", label: gt("Open file history") }]
+              : []),
             ...(entryActions.enabled
               ? [
                   { id: "new-file", label: gt("New file…") },
@@ -312,6 +316,10 @@ export default function FileBrowserPanel({
               ? relativePath
               : relativePath.slice(0, Math.max(0, relativePath.lastIndexOf("/")));
           setNewEntry({ kind: clicked === "new-file" ? "file" : "directory", folder });
+          return;
+        }
+        if (clicked === "file-history") {
+          dispatchIdeWorkbenchAction({ type: "show-file-history", path: relativePath });
           return;
         }
         if (clicked === "rename") {

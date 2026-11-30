@@ -11,6 +11,12 @@ import {
   type ProjectEntry,
   type ProjectListEntriesInput,
   type ProjectRenameEntryInput,
+  type ProjectReadFileInput,
+  type ReviewBlameInput,
+  type ReviewBranchCommitsInput,
+  type VcsOperationInput,
+  type VcsResolveConflictInput,
+  type VcsStatusLocalResult,
   type PullRequestListEntry,
   type PullRequestListInput,
   type ProjectContentMatch,
@@ -44,6 +50,7 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
+  answerVcsLocalStatus,
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
@@ -565,5 +572,221 @@ it("creates, renames, and deletes files from the explorer", async () => {
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, workbench.threadRef)
         .surfaces,
     ).not.toContainEqual(expect.objectContaining({ kind: "file", relativePath: "todo.md" })),
+  );
+});
+
+const conflictedStatus = (conflicted: boolean): VcsStatusLocalResult => ({
+  isRepo: true,
+  hasPrimaryRemote: false,
+  isDefaultRef: false,
+  refName: "main",
+  hasWorkingTreeChanges: true,
+  workingTree: {
+    files: [
+      { path: "shared.txt", insertions: 1, deletions: 1, ...(conflicted ? { conflicted } : {}) },
+    ],
+    insertions: 1,
+    deletions: 1,
+    operation: "merge",
+  },
+});
+
+it("resolves a merge conflict in its tab, then continues the merge", async () => {
+  using status = answerVcsLocalStatus(conflictedStatus(true));
+  using _read = answerRpc(WS_METHODS.vcsReadConflict, () =>
+    Effect.succeed({
+      path: "shared.txt",
+      base: "base\n",
+      ours: "main\n",
+      theirs: "feature\n",
+      current: "<<<<<<< HEAD\nmain\n=======\nfeature\n>>>>>>> feature\n",
+      unreadable: false,
+    }),
+  );
+  const resolutions: VcsResolveConflictInput[] = [];
+  using _resolve = answerRpc(WS_METHODS.vcsResolveConflict, (input: VcsResolveConflictInput) => {
+    resolutions.push(input);
+    return Effect.succeed({ path: input.path });
+  });
+  await using workbench = await renderIdeWorkbench("thread-ide-conflict", "scm");
+
+  await expect.element(page.getByText("Merge in progress")).toBeVisible();
+  const continueButton = page.getByRole("button", { name: "Continue", exact: true });
+  await expect.element(continueButton).toBeDisabled();
+  // Committing is replaced by Continue while the merge is open.
+  expect(document.querySelector("[data-ide-source-control] form")?.hasAttribute("hidden")).toBe(
+    true,
+  );
+
+  await userEvent.click(
+    await vi.waitFor(() => {
+      const button = document.querySelector<HTMLElement>('[data-ide-conflict="shared.txt"]');
+      if (!button) throw new Error("No conflicted file row");
+      return button;
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, workbench.threadRef)
+        .surfaces,
+    ).toContainEqual(expect.objectContaining({ kind: "conflict", path: "shared.txt" })),
+  );
+  const markResolved = page.getByRole("button", { name: "Mark resolved", exact: true });
+  await expect.element(markResolved).toBeDisabled();
+  await page.getByRole("button", { name: "Accept both", exact: true }).click();
+  await markResolved.click();
+  await vi.waitFor(() =>
+    expect(resolutions).toEqual([
+      {
+        cwd: expect.any(String),
+        path: "shared.txt",
+        resolution: { _tag: "contents", contents: "main\nfeature\n" },
+      },
+    ]),
+  );
+  // A resolved file's tab closes.
+  await vi.waitFor(() =>
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, workbench.threadRef)
+        .surfaces,
+    ).not.toContainEqual(expect.objectContaining({ kind: "conflict" })),
+  );
+
+  // Once the server reports the file resolved, Continue becomes available.
+  await status.update(conflictedStatus(false));
+  await expect.element(continueButton).toBeEnabled();
+});
+
+it("continues a merge with no conflicts left, and asks before aborting", async () => {
+  using _status = answerVcsLocalStatus(conflictedStatus(false));
+  const continued: VcsOperationInput[] = [];
+  using _continue = answerRpc(WS_METHODS.vcsContinueOperation, (input: VcsOperationInput) => {
+    continued.push(input);
+    return Effect.succeed({ operation: "merge", finished: true });
+  });
+  const aborted: VcsOperationInput[] = [];
+  using _abort = answerRpc(WS_METHODS.vcsAbortOperation, (input: VcsOperationInput) => {
+    aborted.push(input);
+    return Effect.succeed({ operation: "merge", finished: true });
+  });
+  // Styled, so the confirmation dialog settles where its buttons can be clicked.
+  await using _workbench = await renderIdeWorkbench(
+    "thread-ide-continue",
+    "scm",
+    {},
+    {
+      styled: true,
+    },
+  );
+
+  await page.getByRole("button", { name: "Abort", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      "Abort the merge?",
+    ),
+  );
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(aborted).toEqual([]);
+
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await vi.waitFor(() => expect(continued).toHaveLength(1));
+});
+
+it("blames the open file and opens a commit, and shows a file's history", async () => {
+  using _status = answerVcsStatus({ files: [], aheadCount: 0, behindCount: 0 });
+  using _read = answerRpc(WS_METHODS.projectsReadFile, (input: ProjectReadFileInput) =>
+    Effect.succeed({
+      relativePath: input.relativePath,
+      contents: "first\nsecond\nthird\n",
+      byteLength: 19,
+      truncated: false,
+    }),
+  );
+  const sha = "c".repeat(40);
+  const blames: ReviewBlameInput[] = [];
+  using _blame = answerRpc(WS_METHODS.reviewGetBlame, (input: ReviewBlameInput) => {
+    blames.push(input);
+    return Effect.succeed({
+      ranges: [
+        { startLine: 1, lineCount: 2, sha },
+        { startLine: 3, lineCount: 1, sha: "0".repeat(40) },
+      ],
+      commits: [
+        {
+          sha,
+          author: "Ada",
+          authorTime: "2026-11-01T00:00:00Z",
+          summary: "Write lines",
+          uncommitted: false,
+        },
+        {
+          sha: "0".repeat(40),
+          author: "Not Committed Yet",
+          authorTime: "",
+          summary: "",
+          uncommitted: true,
+        },
+      ],
+      truncated: false,
+    });
+  });
+  const histories: ReviewBranchCommitsInput[] = [];
+  using _history = answerRpc(
+    WS_METHODS.reviewGetBranchCommits,
+    (input: ReviewBranchCommitsInput) => {
+      histories.push(input);
+      return Effect.succeed({
+        commits: input.path
+          ? [
+              {
+                sha,
+                subject: "Write lines",
+                committedAt: "2026-11-01T00:00:00Z",
+                parents: [],
+                decorations: [],
+              },
+            ]
+          : [],
+        truncated: false,
+      });
+    },
+  );
+  await using workbench = await renderIdeWorkbench("thread-ide-blame");
+  useRightPanelStore.getState().openFile(workbench.threadRef, "notes.md");
+
+  await page.getByRole("button", { name: "Show blame", exact: true }).click();
+  await vi.waitFor(() => expect(blames).toEqual([expect.objectContaining({ path: "notes.md" })]));
+  await expect.element(page.getByText("Not committed yet")).toBeVisible();
+  await page.getByRole("button", { name: /Ada · .* · Write lines/ }).click();
+  await vi.waitFor(() =>
+    expect(
+      selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, workbench.threadRef),
+    ).toMatchObject({ kind: "commit", sha, filePath: "notes.md" }),
+  );
+
+  // The palette's file history opens the open file's commits in Source Control.
+  useRightPanelStore.getState().openFile(workbench.threadRef, "notes.md");
+  await userEvent.keyboard("{Meta>}k{/Meta}");
+  await page.getByRole("combobox").first().fill("Git: Open file history");
+  await page.getByRole("option", { name: "Git: Open file history" }).click();
+  await expect.element(page.getByText("History: notes.md")).toBeVisible();
+  await vi.waitFor(() =>
+    expect(histories).toContainEqual(
+      expect.objectContaining({ scope: "history", path: "notes.md" }),
+    ),
+  );
+  await userEvent.click(
+    await vi.waitFor(() => {
+      const row = document.querySelector<HTMLElement>(
+        `[data-ide-graph] [data-ide-graph-commit="${sha}"]`,
+      );
+      if (!row) throw new Error("No history row");
+      return row;
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(
+      selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, workbench.threadRef),
+    ).toMatchObject({ kind: "commit", sha, filePath: "notes.md" }),
   );
 });

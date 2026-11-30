@@ -221,6 +221,10 @@ const VcsStatusChangeRequest = Schema.Struct({
   updatedAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+/** A Git operation that stopped part way, usually on a conflict, waiting to continue or abort. */
+export const VcsOperation = Schema.Literals(["merge", "rebase", "cherry-pick", "revert"]);
+export type VcsOperation = typeof VcsOperation.Type;
+
 const VcsStatusLocalShape = {
   isRepo: Schema.Boolean,
   sourceControlProvider: Schema.optional(SourceControlProviderInfo),
@@ -237,10 +241,18 @@ const VcsStatusLocalShape = {
         path: GitFilePath,
         insertions: NonNegativeInt,
         deletions: NonNegativeInt,
+        /** Unmerged: the file holds conflict stages to resolve. */
+        conflicted: Schema.optional(Schema.Boolean),
       }),
     ),
     insertions: NonNegativeInt,
     deletions: NonNegativeInt,
+    /** A merge, rebase, cherry-pick, or revert in progress. Absent from older servers. */
+    operation: Schema.optional(VcsOperation),
+    /** How far a rebase has come: the commit it is on and how many it applies. */
+    operationStep: Schema.optional(
+      Schema.Struct({ current: NonNegativeInt, total: NonNegativeInt }),
+    ),
   }),
   branchChanges: Schema.optional(
     Schema.Struct({
@@ -354,6 +366,56 @@ export const GitRunStackedActionResult = Schema.Struct({
   toast: GitRunStackedActionToast,
 });
 export type GitRunStackedActionResult = typeof GitRunStackedActionResult.Type;
+
+export const VcsReadConflictInput = Schema.Struct({
+  cwd: TrimmedNonEmptyStringSchema,
+  path: GitFilePath.check(Schema.isMaxLength(1024)),
+});
+export type VcsReadConflictInput = typeof VcsReadConflictInput.Type;
+
+/** A conflicted file's versions. A side is null where it has no such version (added or deleted). */
+export const VcsReadConflictResult = Schema.Struct({
+  path: GitFilePath,
+  /** The common ancestor (stage 1). */
+  base: Schema.NullOr(Schema.String),
+  /** This branch's version (stage 2): the current change. */
+  ours: Schema.NullOr(Schema.String),
+  /** The version being brought in (stage 3): the incoming change. */
+  theirs: Schema.NullOr(Schema.String),
+  /** The working file as Git left it, with conflict markers. Null where it was deleted. */
+  current: Schema.NullOr(Schema.String),
+  /** A side is binary or too large to show as text. */
+  unreadable: Schema.Boolean,
+});
+export type VcsReadConflictResult = typeof VcsReadConflictResult.Type;
+
+export const VcsConflictResolution = Schema.Union([
+  Schema.TaggedStruct("contents", { contents: Schema.String }),
+  Schema.TaggedStruct("delete", {}),
+]);
+export type VcsConflictResolution = typeof VcsConflictResolution.Type;
+
+/** Writes the resolved file (or removes it) and marks it resolved. */
+export const VcsResolveConflictInput = Schema.Struct({
+  cwd: TrimmedNonEmptyStringSchema,
+  path: GitFilePath.check(Schema.isMaxLength(1024)),
+  resolution: VcsConflictResolution,
+});
+export type VcsResolveConflictInput = typeof VcsResolveConflictInput.Type;
+
+export const VcsResolveConflictResult = Schema.Struct({ path: GitFilePath });
+export type VcsResolveConflictResult = typeof VcsResolveConflictResult.Type;
+
+export const VcsOperationInput = Schema.Struct({ cwd: TrimmedNonEmptyStringSchema });
+export type VcsOperationInput = typeof VcsOperationInput.Type;
+
+export const VcsOperationResult = Schema.Struct({
+  /** The operation that was continued or aborted. */
+  operation: VcsOperation,
+  /** No operation is in progress any more; false when a rebase stopped again on its next commit. */
+  finished: Schema.Boolean,
+});
+export type VcsOperationResult = typeof VcsOperationResult.Type;
 
 export const VcsPullResult = Schema.Struct({
   status: Schema.Literals(["pulled", "skipped_up_to_date"]),

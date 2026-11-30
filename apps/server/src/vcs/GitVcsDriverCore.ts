@@ -108,6 +108,64 @@ const REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES = 1024 * 1024;
 const GIT_IDENT_KEYWORD = /\$Id:[^$\n]*\$/g;
 const REVIEW_BRANCH_COMMIT_LIMIT = 100;
 const REVIEW_HISTORY_COMMIT_LIMIT = 40;
+const REVIEW_BLAME_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const CONFLICT_SIDE_MAX_BYTES = 2 * 1024 * 1024;
+const UNCOMMITTED_SHA = /^0+$/;
+
+/**
+ * Parses `git blame --porcelain`. A group header is `<sha> <orig> <final> <count>`, the commit's
+ * fields follow its first appearance only, and every line of content starts with a tab.
+ */
+function parsePorcelainBlame(stdout: string, truncated: boolean) {
+  const ranges: Array<{ startLine: number; lineCount: number; sha: string }> = [];
+  const commits = new Map<
+    string,
+    { sha: string; author: string; authorTime: string; summary: string; uncommitted: boolean }
+  >();
+  let current: string | null = null;
+  for (const line of stdout.split("\n")) {
+    if (line.startsWith("\t")) continue;
+    const header = /^([0-9a-f]{40}|[0-9a-f]{64}) (\d+) (\d+)(?: (\d+))?$/.exec(line);
+    if (header) {
+      const sha = header[1]!;
+      current = sha;
+      if (!commits.has(sha)) {
+        const uncommitted = UNCOMMITTED_SHA.test(sha);
+        commits.set(sha, { sha, author: "", authorTime: "", summary: "", uncommitted });
+      }
+      if (header[4] !== undefined) {
+        const startLine = Number(header[3]);
+        const lineCount = Number(header[4]);
+        const previous = ranges.at(-1);
+        if (
+          previous &&
+          previous.sha === sha &&
+          previous.startLine + previous.lineCount === startLine
+        ) {
+          previous.lineCount += lineCount;
+        } else {
+          ranges.push({ startLine, lineCount, sha });
+        }
+      }
+      continue;
+    }
+    if (current === null) continue;
+    const commit = commits.get(current);
+    if (!commit) continue;
+    const space = line.indexOf(" ");
+    const key = space === -1 ? line : line.slice(0, space);
+    const value = space === -1 ? "" : line.slice(space + 1);
+    if (key === "author") commit.author = value;
+    else if (key === "summary") commit.summary = value;
+    else if (key === "author-time") {
+      const seconds = Number(value);
+      if (Number.isFinite(seconds)) {
+        commit.authorTime = DateTime.formatIso(DateTime.makeUnsafe(seconds * 1000));
+      }
+    }
+  }
+  return { ranges, commits: [...commits.values()], truncated };
+}
 const REVIEW_BRANCH_SUBJECT_LIMIT = 300;
 const truncateReviewSubject = (subject: string) =>
   subject.slice(
@@ -3463,6 +3521,44 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     Effect.orElseSucceed(() => null),
   );
 
+  /**
+   * The merge, rebase, cherry-pick, or revert a worktree is in the middle of, read from the files
+   * Git keeps in its git directory, so a status poll costs no extra process. Reftable stores
+   * CHERRY_PICK_HEAD and REVERT_HEAD as refs only; those two read as none there.
+   */
+  const readInProgressOperation = Effect.fn("GitVcsDriver.readInProgressOperation")(function* (
+    gitDir: string,
+  ) {
+    const exists = (name: string) =>
+      fileSystem.exists(path.join(gitDir, name)).pipe(Effect.orElseSucceed(() => false));
+    const readCount = (name: string) =>
+      fileSystem.readFileString(path.join(gitDir, name)).pipe(
+        Effect.map((text) => Number.parseInt(text.trim(), 10)),
+        Effect.map((value) => (Number.isFinite(value) && value >= 0 ? value : null)),
+        Effect.orElseSucceed(() => null),
+      );
+    for (const [folder, currentFile, totalFile] of [
+      ["rebase-merge", "msgnum", "end"],
+      ["rebase-apply", "next", "last"],
+    ] as const) {
+      if (!(yield* exists(folder))) continue;
+      const current = yield* readCount(`${folder}/${currentFile}`);
+      const total = yield* readCount(`${folder}/${totalFile}`);
+      return {
+        operation: "rebase" as const,
+        step: current !== null && total !== null ? { current, total } : null,
+      };
+    }
+    for (const [head, operation] of [
+      ["MERGE_HEAD", "merge"],
+      ["CHERRY_PICK_HEAD", "cherry-pick"],
+      ["REVERT_HEAD", "revert"],
+    ] as const) {
+      if (yield* exists(head)) return { operation, step: null };
+    }
+    return null;
+  });
+
   const readStatusDetailsLocal = Effect.fn("readStatusDetailsLocal")(function* (
     cwd: string,
     options?: GitVcsDriver.GitLocalStatusOptions,
@@ -3656,6 +3752,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     let hasWorkingTreeChanges = false;
     const changedFilesWithoutNumstat = new Set<string>();
     const untrackedRoots: string[] = [];
+    // Porcelain v2 writes unmerged paths as `u` records.
+    const conflictedPaths = new Set<string>();
 
     const statusRecords = statusStdout.split("\0");
     for (let index = 0; index < statusRecords.length; index++) {
@@ -3694,6 +3792,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (pathValue) {
           changedFilesWithoutNumstat.add(pathValue);
           if (line.startsWith("? ")) untrackedRoots.push(pathValue);
+          if (line.startsWith("u ")) conflictedPaths.add(pathValue);
         }
         // A rename record is followed by its original path as a separate record. Listing it
         // keeps the deletion selectable when committing only some files.
@@ -3778,6 +3877,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       files.push({ path: filePath, insertions: 0, deletions: 0 });
     }
     files.sort((a, b) => a.path.localeCompare(b.path));
+    const markedFiles =
+      conflictedPaths.size === 0
+        ? files
+        : files.map((file) =>
+            conflictedPaths.has(file.path) ? { ...file, conflicted: true } : file,
+          );
+    const inProgress = indexPath
+      ? yield* readInProgressOperation(path.dirname(path.resolve(cwd, indexPath)))
+      : null;
 
     return {
       isRepo: true,
@@ -3788,9 +3896,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       hasWorkingTreeChanges,
       workingTree: {
         ...(repositoryPaths?.worktreeRoot ? { rootPath: repositoryPaths.worktreeRoot } : {}),
-        files,
+        files: markedFiles,
         insertions,
         deletions,
+        ...(inProgress ? { operation: inProgress.operation } : {}),
+        ...(inProgress?.step ? { operationStep: inProgress.step } : {}),
       },
       ...(branchChanges ? { branchChanges } : {}),
       hasUpstream: upstreamRef !== null,
@@ -5390,6 +5500,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ? { mergeBase: null }
       : yield* resolveReviewMergeBase(cwd, repository.currentBranch, input.baseRef);
     const limit = history ? REVIEW_HISTORY_COMMIT_LIMIT : REVIEW_BRANCH_COMMIT_LIMIT;
+    const followedSkip = history && input.path && input.skip ? input.skip : null;
     const result = yield* executeGit(
       "GitVcsDriver.getReviewBranchCommits",
       cwd,
@@ -5400,8 +5511,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--no-show-signature",
         ...(history ? (["--decorate=short"] as const) : []),
         history ? "--format=%H%x00%P%x00%D%x00%s%x00%cI" : "--format=%H%x00%s%x00%cI",
-        `--max-count=${limit + 1}`,
+        // `--skip` drops commits before `--follow` sees them, so a file's page reads its skipped
+        // commits too and leaves them out below.
+        `--max-count=${limit + 1 + (followedSkip ?? 0)}`,
+        ...(history && input.skip && !input.path ? [`--skip=${input.skip}`] : []),
+        // A file's history follows it across renames; --follow takes exactly one path.
+        ...(history && input.path ? ["--follow"] : []),
         history ? "HEAD" : `${mergeBase}..HEAD`,
+        ...(history && input.path ? ["--", input.path] : []),
       ],
       {
         maxOutputBytes: REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES,
@@ -5413,6 +5530,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     const fields = result.stdout.split("\0");
     const completeFieldCount = fields.length - 1;
+    let skipRemaining = followedSkip ?? 0;
     const stride = history ? 5 : 3;
     const commits: Array<{
       sha: string;
@@ -5448,6 +5566,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             .map((decoration) => decoration.trim())
             .filter((decoration) => decoration.length > 0)
         : undefined;
+      if (skipRemaining > 0) {
+        skipRemaining -= 1;
+        continue;
+      }
       commits.push({
         sha,
         subject: truncateReviewSubject(subject),
@@ -7878,6 +8000,166 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     );
 
+  const historyError = (operation: string, cwd: string, detail: string) =>
+    new GitCommandError({ operation, command: "git", cwd, detail });
+
+  /** A repository-relative file path a client sent: never absolute, never climbing out. */
+  const assertRelativeFilePath = (operation: string, cwd: string, filePath: string) => {
+    const segments = filePath.split(/[\\/]/);
+    return path.isAbsolute(filePath) ||
+      /^[A-Za-z]:/.test(filePath) ||
+      segments.some((segment) => segment === "..")
+      ? Effect.fail(historyError(operation, cwd, "The file path must stay inside the repository."))
+      : Effect.void;
+  };
+
+  const getReviewBlame: GitVcsDriver.GitVcsDriver["Service"]["getReviewBlame"] = Effect.fn(
+    "getReviewBlame",
+  )(function* (input) {
+    yield* assertRelativeFilePath("GitVcsDriver.getReviewBlame", input.cwd, input.path);
+    const result = yield* executeGit(
+      "GitVcsDriver.getReviewBlame",
+      input.cwd,
+      ["blame", "--porcelain", "--", input.path],
+      { allowNonZeroExit: true, maxOutputBytes: REVIEW_BLAME_MAX_OUTPUT_BYTES },
+    );
+    if (result.exitCode !== 0) {
+      return yield* historyError(
+        "GitVcsDriver.getReviewBlame",
+        input.cwd,
+        "Could not read who changed this file. It may be new, ignored, or outside the repository.",
+      );
+    }
+    return parsePorcelainBlame(result.stdout, result.stdoutTruncated);
+  });
+
+  const readStage = (cwd: string, stage: 1 | 2 | 3, filePath: string) =>
+    executeGit(
+      "GitVcsDriver.readConflict.stage",
+      cwd,
+      // `./` reads the path from the cwd, as the client names it.
+      ["show", `:${stage}:./${filePath}`],
+      { allowNonZeroExit: true, maxOutputBytes: CONFLICT_SIDE_MAX_BYTES },
+    ).pipe(
+      Effect.map((result) =>
+        result.exitCode !== 0
+          ? { text: null, unreadable: false }
+          : result.stdoutTruncated || result.stdout.includes("\u0000")
+            ? { text: null, unreadable: true }
+            : { text: result.stdout, unreadable: false },
+      ),
+    );
+
+  const readConflict: GitVcsDriver.GitVcsDriver["Service"]["readConflict"] = Effect.fn(
+    "readConflict",
+  )(function* (input) {
+    yield* assertRelativeFilePath("GitVcsDriver.readConflict", input.cwd, input.path);
+    const [base, ours, theirs] = yield* Effect.all(
+      [
+        readStage(input.cwd, 1, input.path),
+        readStage(input.cwd, 2, input.path),
+        readStage(input.cwd, 3, input.path),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const workingPath = path.resolve(input.cwd, input.path);
+    const current = yield* fileSystem.readFile(workingPath).pipe(
+      Effect.map((bytes) =>
+        bytes.length > CONFLICT_SIDE_MAX_BYTES || bytes.includes(0)
+          ? { text: null, unreadable: true }
+          : { text: new TextDecoder().decode(bytes), unreadable: false },
+      ),
+      Effect.orElseSucceed(() => ({ text: null, unreadable: false })),
+    );
+    return {
+      path: input.path,
+      base: base.text,
+      ours: ours.text,
+      theirs: theirs.text,
+      current: current.text,
+      unreadable: base.unreadable || ours.unreadable || theirs.unreadable || current.unreadable,
+    };
+  });
+
+  const resolveConflict: GitVcsDriver.GitVcsDriver["Service"]["resolveConflict"] = Effect.fn(
+    "resolveConflict",
+  )(function* (input) {
+    yield* assertRelativeFilePath("GitVcsDriver.resolveConflict", input.cwd, input.path);
+    if (input.resolution._tag === "delete") {
+      yield* runGit("GitVcsDriver.resolveConflict.remove", input.cwd, [
+        "rm",
+        "--quiet",
+        "--ignore-unmatch",
+        "--",
+        input.path,
+      ]);
+      return { path: input.path };
+    }
+    const workingPath = path.resolve(input.cwd, input.path);
+    yield* fileSystem.writeFileString(workingPath, input.resolution.contents).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GitCommandError({
+            operation: "GitVcsDriver.resolveConflict.write",
+            command: "git",
+            cwd: input.cwd,
+            detail: "Could not write the resolved file.",
+            cause,
+          }),
+      ),
+    );
+    yield* runGit("GitVcsDriver.resolveConflict.add", input.cwd, ["add", "--", input.path]);
+    return { path: input.path };
+  });
+
+  const readOperationInProgress = Effect.fn("GitVcsDriver.readOperationInProgress")(function* (
+    operation: string,
+    cwd: string,
+  ) {
+    const gitDir = (yield* runGitStdout(operation, cwd, [
+      "rev-parse",
+      "--absolute-git-dir",
+    ])).trim();
+    return { gitDir, inProgress: yield* readInProgressOperation(gitDir) };
+  });
+
+  const runOperationStep = (step: "continue" | "abort") =>
+    Effect.fn(`GitVcsDriver.${step}Operation`)(function* (cwd: string) {
+      const operationName = `GitVcsDriver.${step}Operation`;
+      const { gitDir, inProgress } = yield* readOperationInProgress(operationName, cwd);
+      if (inProgress === null) {
+        return yield* historyError(
+          operationName,
+          cwd,
+          "No merge, rebase, cherry-pick, or revert is in progress.",
+        );
+      }
+      const result = yield* executeGit(
+        operationName,
+        cwd,
+        [inProgress.operation, `--${step}`],
+        // Continuing would otherwise open an editor for the commit message and wait on it.
+        { allowNonZeroExit: true, env: { GIT_EDITOR: "true" } },
+      );
+      const after = yield* readInProgressOperation(gitDir);
+      if (result.exitCode !== 0 && after !== null && after.operation === inProgress.operation) {
+        // A rebase that stops on its next conflict reports failure but moved on; say why it stopped.
+        const message = result.stderr.trim() || result.stdout.trim();
+        if (step === "abort" || !/conflict/i.test(message)) {
+          return yield* historyError(
+            operationName,
+            cwd,
+            message.length > 0
+              ? message.slice(0, 2_000)
+              : `Git could not ${step} the ${inProgress.operation}.`,
+          );
+        }
+      }
+      return { operation: inProgress.operation, finished: after === null };
+    });
+  const continueOperation = runOperationStep("continue");
+  const abortOperation = runOperationStep("abort");
+
   // Forwarders retain the underlying Git operation spans.
   return GitVcsDriver.GitVcsDriver.of({
     execute,
@@ -7905,6 +8187,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     readRangeContext,
     getReviewBranchCommits,
+    getReviewBlame,
+    readConflict,
+    resolveConflict: Effect.fnUntraced(function* (input) {
+      return yield* withListRefsInvalidation(input.cwd, resolveConflict(input));
+    }),
+    continueOperation: Effect.fnUntraced(function* (cwd) {
+      return yield* withListRefsInvalidation(cwd, continueOperation(cwd));
+    }),
+    abortOperation: Effect.fnUntraced(function* (cwd) {
+      return yield* withListRefsInvalidation(cwd, abortOperation(cwd));
+    }),
     getReviewDiffPreview,
     getReviewDiffFileContents,
     readConfigValue,

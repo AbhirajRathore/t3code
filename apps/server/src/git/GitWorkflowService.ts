@@ -77,6 +77,10 @@ export class GitWorkflowService extends Context.Service<
     /** The checkout's own HEAD file, inside a linked worktree's admin directory when there is one. */
     readonly headPath: (cwd: string) => Effect.Effect<string | null, never>;
     readonly pullCurrentBranch: (cwd: string) => Effect.Effect<VcsPullResult, GitCommandError>;
+    readonly readConflict: GitVcsDriver.GitVcsDriver["Service"]["readConflict"];
+    readonly resolveConflict: GitVcsDriver.GitVcsDriver["Service"]["resolveConflict"];
+    readonly continueOperation: GitVcsDriver.GitVcsDriver["Service"]["continueOperation"];
+    readonly abortOperation: GitVcsDriver.GitVcsDriver["Service"]["abortOperation"];
     readonly runStackedAction: (
       input: GitRunStackedActionInput,
       options?: GitManager.GitRunStackedActionOptions,
@@ -423,6 +427,26 @@ export const make = Effect.gen(function* () {
     pullCurrentBranch: Effect.fn("GitWorkflowService.pullCurrentBranch")(function (cwd) {
       return ensureGitCommand("GitWorkflowService.pullCurrentBranch", cwd).pipe(
         Effect.andThen(git.pullCurrentBranch(cwd)),
+      );
+    }),
+    readConflict: Effect.fn("GitWorkflowService.readConflict")(function (input) {
+      return ensureGitCommand("GitWorkflowService.readConflict", input.cwd).pipe(
+        Effect.andThen(git.readConflict(input)),
+      );
+    }),
+    resolveConflict: Effect.fn("GitWorkflowService.resolveConflict")(function (input) {
+      return ensureGitCommand("GitWorkflowService.resolveConflict", input.cwd).pipe(
+        Effect.andThen(git.resolveConflict(input)),
+      );
+    }),
+    continueOperation: Effect.fn("GitWorkflowService.continueOperation")(function (cwd) {
+      return ensureGitCommand("GitWorkflowService.continueOperation", cwd).pipe(
+        Effect.andThen(git.continueOperation(cwd)),
+      );
+    }),
+    abortOperation: Effect.fn("GitWorkflowService.abortOperation")(function (cwd) {
+      return ensureGitCommand("GitWorkflowService.abortOperation", cwd).pipe(
+        Effect.andThen(git.abortOperation(cwd)),
       );
     }),
     runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function (input, options) {
