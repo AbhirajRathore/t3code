@@ -303,7 +303,7 @@ export function RightPanelSurfaceContent(props: {
             onPendingChange={files.onPendingChange}
             selectedFilePending={surface.kind === "file" && files.pendingSurfaceIds.has(surface.id)}
             workspaceMutationId={props.workspaceMutationId}
-            hideExplorer={files.hideExplorer}
+            {...(files.hideExplorer ? { hideExplorer: true } : {})}
           />
         </Suspense>
       );

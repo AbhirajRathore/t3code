@@ -1,9 +1,7 @@
 import { beforeEach } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
 
-import { writeLocalStorageValue } from "../src/hooks/useLocalStorage";
 import { initializeI18n } from "../src/i18n/initializeI18n";
-import { WorkspaceLayoutMode, WORKSPACE_LAYOUT_STORAGE_KEY } from "../src/workspaceLayoutMode";
 
 declare module "vite-plus/test/browser" {
   interface BrowserCommands {
@@ -23,7 +21,9 @@ declare module "vite-plus/test/browser" {
 beforeEach(async () => {
   await commands.resetPointer();
   // Product default is IDE. Browser tests cover the chat layout unless they opt in.
-  writeLocalStorageValue(WORKSPACE_LAYOUT_STORAGE_KEY, "chat", "chat", WorkspaceLayoutMode);
+  // Written here, not through the app storage helper, so this setup file does not import
+  // modules that browser tests mock.
+  localStorage.setItem("t3code:workspace-layout", JSON.stringify("chat"));
 });
 
 // The app initializes GT at startup; components using its hooks need the same here.
