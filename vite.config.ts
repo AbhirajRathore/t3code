@@ -549,7 +549,11 @@ export default defineConfig({
       },
       {
         // Third-party marks must retain their exact colors.
-        files: ["apps/web/src/components/Icons.tsx", "apps/web/src/components/JetBrainsIcons.tsx"],
+        files: [
+          "apps/web/src/components/Icons.tsx",
+          "apps/web/src/components/JetBrainsIcons.tsx",
+          "apps/web/src/components/T3Wordmark.tsx",
+        ],
         rules: { "shadcn/no-raw-colors": "off" },
       },
       {
