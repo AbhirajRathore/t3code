@@ -13307,5 +13307,9 @@
   "3352a2856f96a7a6": "Källkontroll",
   "216b5b3e169040e9": "Fäll ihop alla",
   "bdae5670d881c46c": "Sök i filer",
-  "ce7cd1d308feaf24": "Sökresultat"
+  "ce7cd1d308feaf24": "Sökresultat",
+  "7f525fe4af6616b3": "Push misslyckades",
+  "fd0b66778fa161a9": "Push",
+  "c81d0652aa652acb": "{selected} av {total} filer",
+  "5c3d6f25a1662336": "Öppna {path}"
 }

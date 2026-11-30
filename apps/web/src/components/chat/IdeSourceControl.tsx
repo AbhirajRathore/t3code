@@ -1,20 +1,33 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
+import { ArrowDown, ArrowUp, FileText } from "lucide-react";
 import { useState } from "react";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 
+import { useDiffPanelStore } from "~/diffPanelStore";
+import { m } from "~/i18n/messages";
 import { randomUUID } from "~/lib/utils";
+import { useRightPanelStore } from "~/rightPanelStore";
 import { reviewEnvironment } from "~/state/review";
 import { useEnvironmentQuery } from "~/state/query";
-import { useGitStackedAction } from "~/state/sourceControlActions";
+import { useGitStackedAction, useVcsPullAction } from "~/state/sourceControlActions";
 import { vcsEnvironment } from "~/state/vcs";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
 
 export function IdeSourceControl(props: {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
   readonly threadId: ThreadId;
+  readonly threadRef: ScopedThreadRef | null;
   readonly projectId?: ProjectId;
   readonly onOpenFile: (relativePath: string) => void;
 }) {
@@ -22,6 +35,9 @@ export function IdeSourceControl(props: {
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(false);
   const [commitError, setCommitError] = useState<string | null>(null);
+  // Unchecked files stay out of the next commit. Tracking exclusions keeps new files included.
+  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(() => new Set());
+  const scope = { environmentId: props.environmentId, cwd: props.cwd };
   const status = useEnvironmentQuery(
     vcsEnvironment.status({
       environmentId: props.environmentId,
@@ -34,16 +50,22 @@ export function IdeSourceControl(props: {
       input: { cwd: props.cwd, scope: "history" },
     }),
   );
-  const commit = useGitStackedAction({
-    environmentId: props.environmentId,
-    cwd: props.cwd,
-  });
+  const commit = useGitStackedAction(scope);
+  const pull = useVcsPullAction(scope);
   const files = status.data?.workingTree.files ?? [];
+  const selectedFiles = files.filter((file) => !excludedFiles.has(file.path));
+  const allSelected = selectedFiles.length === files.length;
+  const noneSelected = selectedFiles.length === 0;
   const canCommit =
     commit.isAllowed &&
     !pending &&
     message.trim().length > 0 &&
+    !noneSelected &&
     (status.data?.hasWorkingTreeChanges ?? false);
+  const hasUpstream = status.data?.hasUpstream ?? false;
+  const aheadCount = status.data?.aheadCount ?? 0;
+  const behindCount = status.data?.behindCount ?? 0;
+  const syncBusy = pull.isPending || commit.isPending;
 
   const submit = async () => {
     const commitMessage = message.trim();
@@ -54,24 +76,103 @@ export function IdeSourceControl(props: {
       actionId: randomUUID(),
       action: "commit",
       commitMessage,
+      // Leaving filePaths out commits everything, which also picks up files the list has not shown yet.
+      ...(allSelected ? {} : { filePaths: selectedFiles.map((file) => file.path) }),
       threadId: props.threadId,
       ...(props.projectId ? { projectId: props.projectId } : {}),
     });
     setPending(false);
     if (AsyncResult.isSuccess(result)) {
       setMessage("");
+      setExcludedFiles(new Set());
       history.refresh();
       return;
     }
     setCommitError(gt("Commit failed"));
   };
 
+  const reportFailure = (
+    title: string,
+    result: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
+  ) => {
+    if (isAtomCommandInterrupted(result)) return;
+    toastManager.add({
+      type: "error",
+      title,
+      description:
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+    });
+  };
+
+  const runPull = async () => {
+    const result = await pull.run();
+    if (result._tag === "Failure") {
+      reportFailure(gt("Pull failed"), result);
+      return;
+    }
+    history.refresh();
+  };
+
+  const runPush = async () => {
+    const result = await commit.run({
+      actionId: randomUUID(),
+      action: "push",
+      threadId: props.threadId,
+      ...(props.projectId ? { projectId: props.projectId } : {}),
+    });
+    if (result._tag === "Failure") {
+      reportFailure(gt("Push failed"), result);
+      return;
+    }
+    history.refresh();
+  };
+
+  const showWorkingTreeDiff = (path: string) => {
+    if (props.threadRef === null) {
+      props.onOpenFile(path);
+      return;
+    }
+    useDiffPanelStore.getState().selectWorkingTreeFile(props.threadRef, path);
+    useRightPanelStore.getState().open(props.threadRef, "diff");
+  };
+
+  const showCommitDiff = (sha: string) => {
+    if (props.threadRef === null) return;
+    useDiffPanelStore.getState().selectCommit(props.threadRef, sha);
+    useRightPanelStore.getState().open(props.threadRef, "diff");
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-ide-source-control="">
       <section className="flex max-h-1/2 min-h-0 flex-col border-b border-border">
-        <h2 className="px-3 pt-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-          {gt("Changes")}
-        </h2>
+        <div className="flex items-center gap-1 px-3 pt-2">
+          <h2 className="min-w-0 flex-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            {gt("Changes")}
+          </h2>
+          <Button
+            aria-label={gt("Pull")}
+            data-ide-pull=""
+            disabled={!pull.isAllowed || syncBusy || !hasUpstream}
+            onClick={() => void runPull()}
+            size="xs"
+            variant="ghost"
+          >
+            <ArrowDown />
+            {behindCount > 0 ? <span className="tabular-nums">{behindCount}</span> : null}
+          </Button>
+          <Button
+            aria-label={gt("Push")}
+            data-ide-push=""
+            // Without an upstream the first push publishes the branch.
+            disabled={!commit.isAllowed || syncBusy || (hasUpstream && aheadCount === 0)}
+            onClick={() => void runPush()}
+            size="xs"
+            variant="ghost"
+          >
+            <ArrowUp />
+            {aheadCount > 0 ? <span className="tabular-nums">{aheadCount}</span> : null}
+          </Button>
+        </div>
         <form
           className="flex flex-col gap-2 px-3 py-2"
           onSubmit={(event) => {
@@ -97,15 +198,47 @@ export function IdeSourceControl(props: {
           </Button>
           {commitError ? <p className="text-xs text-destructive">{commitError}</p> : null}
         </form>
+        {files.length > 0 ? (
+          <label className="flex items-center gap-2 px-3 pb-1 text-xs text-muted-foreground">
+            <Checkbox
+              aria-label={gt("Include all files")}
+              checked={allSelected}
+              indeterminate={!allSelected && !noneSelected}
+              onCheckedChange={() =>
+                setExcludedFiles(allSelected ? new Set(files.map((file) => file.path)) : new Set())
+              }
+            />
+            {gt("{selected} of {total} files", {
+              selected: selectedFiles.length,
+              total: files.length,
+            })}
+          </label>
+        ) : null}
         <ul className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
           {files.length === 0 ? (
             <li className="px-2 py-1 text-xs text-muted-foreground">{gt("No changes")}</li>
           ) : (
             files.map((file) => (
-              <li key={file.path}>
+              <li
+                key={file.path}
+                className="flex items-center gap-1 rounded-md px-2 hover:bg-foreground/10"
+                data-ide-change={file.path}
+              >
+                <Checkbox
+                  aria-label={gt("Include {path}", { path: file.path })}
+                  checked={!excludedFiles.has(file.path)}
+                  onCheckedChange={() =>
+                    setExcludedFiles((current) => {
+                      const next = new Set(current);
+                      if (next.has(file.path)) next.delete(file.path);
+                      else next.add(file.path);
+                      return next;
+                    })
+                  }
+                />
                 <button
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-foreground/10"
-                  onClick={() => props.onOpenFile(file.path)}
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1 pl-1 text-left text-xs"
+                  onClick={() => showWorkingTreeDiff(file.path)}
                   type="button"
                 >
                   <span className="min-w-0 flex-1 truncate">{file.path}</span>
@@ -116,6 +249,14 @@ export function IdeSourceControl(props: {
                     -{file.deletions}
                   </span>
                 </button>
+                <Button
+                  aria-label={gt("Open {path}", { path: file.path })}
+                  onClick={() => props.onOpenFile(file.path)}
+                  size="icon-xs"
+                  variant="ghost-muted"
+                >
+                  <FileText />
+                </Button>
               </li>
             ))
           )}
@@ -125,9 +266,9 @@ export function IdeSourceControl(props: {
         <h2 className="px-3 pt-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
           {gt("Graph")}
         </h2>
-        <ol className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+        <ol className="min-h-0 flex-1 overflow-y-auto px-1 py-2">
           {(history.data?.commits.length ?? 0) === 0 ? (
-            <li className="text-xs text-muted-foreground">
+            <li className="px-2 text-xs text-muted-foreground">
               {history.error ?? (history.isPending ? gt("Loading commits") : gt("No commits"))}
             </li>
           ) : (
@@ -135,19 +276,27 @@ export function IdeSourceControl(props: {
               const badge = graphBadge(entry.decorations);
               const last = index === commits.length - 1;
               return (
-                <li key={entry.sha} className="flex gap-2">
-                  <span aria-hidden className="flex w-3 shrink-0 flex-col items-center">
-                    <span className="mt-1 size-2 shrink-0 rounded-full bg-primary" />
-                    {last ? null : <span className="w-px flex-1 bg-border" />}
-                  </span>
-                  <span className="flex min-w-0 flex-1 items-baseline gap-2 pb-2">
-                    <span className="min-w-0 flex-1 truncate text-xs">{entry.subject}</span>
-                    {badge ? (
-                      <span className="shrink-0 rounded-full bg-primary/15 px-1.5 text-xs text-primary">
-                        {badge}
-                      </span>
-                    ) : null}
-                  </span>
+                <li key={entry.sha}>
+                  <button
+                    className="flex w-full gap-2 rounded-md px-2 text-left hover:bg-foreground/10 disabled:pointer-events-none"
+                    data-ide-graph-commit={entry.sha}
+                    disabled={props.threadRef === null}
+                    onClick={() => showCommitDiff(entry.sha)}
+                    type="button"
+                  >
+                    <span aria-hidden className="flex w-3 shrink-0 flex-col items-center">
+                      <span className="mt-1 size-2 shrink-0 rounded-full bg-primary" />
+                      {last ? null : <span className="w-px flex-1 bg-border" />}
+                    </span>
+                    <span className="flex min-w-0 flex-1 items-baseline gap-2 pb-2">
+                      <span className="min-w-0 flex-1 truncate text-xs">{entry.subject}</span>
+                      {badge ? (
+                        <span className="shrink-0 rounded-full bg-primary/15 px-1.5 text-xs text-primary">
+                          {badge}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
                 </li>
               );
             })

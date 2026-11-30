@@ -4407,6 +4407,7 @@ export default function ChatView(props: ChatViewProps) {
           projectName={activeProject?.title ?? null}
           {...(activeProject?.id ? { projectId: activeProject.id } : {})}
           threadId={activeThread.id}
+          threadRef={activeThreadRef ?? null}
           selectedPath={selectedEditorPath}
           onStatusHost={setIdeStatusHost}
           terminal={terminalDrawers}

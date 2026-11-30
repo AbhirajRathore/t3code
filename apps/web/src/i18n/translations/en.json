@@ -13308,5 +13308,9 @@
   "3352a2856f96a7a6": "Source Control",
   "216b5b3e169040e9": "Collapse all",
   "bdae5670d881c46c": "Search in files",
-  "ce7cd1d308feaf24": "Search results"
+  "ce7cd1d308feaf24": "Search results",
+  "7f525fe4af6616b3": "Push failed",
+  "fd0b66778fa161a9": "Push",
+  "c81d0652aa652acb": "{selected} of {total} files",
+  "5c3d6f25a1662336": "Open {path}"
 }

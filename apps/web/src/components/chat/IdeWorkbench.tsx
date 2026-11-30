@@ -1,4 +1,4 @@
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
   FileDiff,
@@ -46,6 +46,8 @@ export function IdeWorkbench(props: {
   readonly projectName: string | null;
   readonly projectId?: ProjectId;
   readonly threadId: ThreadId | null;
+  /** The thread whose editor tabs and diff selection the side bar drives. */
+  readonly threadRef: ScopedThreadRef | null;
   readonly selectedPath: string | null;
   readonly workspaceMutationId: string | null;
   readonly onOpenFile: (relativePath: string, line?: number) => void;
@@ -173,6 +175,7 @@ export function IdeWorkbench(props: {
               onOpenFile={props.onOpenFile}
               {...(props.projectId ? { projectId: props.projectId } : {})}
               threadId={props.threadId}
+              threadRef={props.threadRef}
             />
           </IdeSidePanel>
         );

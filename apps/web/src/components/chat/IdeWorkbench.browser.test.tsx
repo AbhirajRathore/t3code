@@ -1,19 +1,23 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  type GitRunStackedActionInput,
   type ProjectContentMatch,
   type ProjectSearchContentsInput,
+  type VcsPullInput,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily and its first transform is slow; import it up front.
 import "~/components/ChatView";
+import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
@@ -32,7 +36,7 @@ import {
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
-import { IDE_ACTIVITY_STORAGE_KEY } from "./ideWorkbenchActivity";
+import { IDE_ACTIVITY_STORAGE_KEY, type IdeSideActivity } from "./ideWorkbenchActivity";
 
 // The socket is the only fake layer.
 vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
@@ -53,15 +57,17 @@ vi.mock(
 );
 
 /** Renders the app on one thread in IDE layout, and restores the layout settings on dispose. */
-async function renderIdeWorkbench(threadId: string) {
+async function renderIdeWorkbench(threadId: string, activity: IdeSideActivity = "files") {
   await page.viewport(1280, 800);
+  localStorage.setItem(IDE_ACTIVITY_STORAGE_KEY, JSON.stringify(activity));
   writeLocalStorageValue(
     WORKSPACE_LAYOUT_STORAGE_KEY,
     "ide",
     DEFAULT_WORKSPACE_LAYOUT_MODE,
     WorkspaceLayoutMode,
   );
-  const thread = threadWithHistory(threadId, 1);
+  // Its own checkout, so git status and history subscriptions are not an earlier test's.
+  const thread = { ...threadWithHistory(threadId, 1), worktreePath: `/workspace/${threadId}` };
   const environment = installFakeEnvironment([thread]);
   const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   __setClientSettingsForTests({
@@ -152,4 +158,131 @@ it("searches the project from the Search side bar and opens a match at its line"
     ).surfaces.find((candidate) => candidate.kind === "file");
     expect(surface).toMatchObject({ relativePath: "src/app.ts", revealLine: 20 });
   });
+});
+
+/** Answers the git status subscription with one snapshot, then stays open. */
+function answerVcsStatus(input: {
+  readonly files: ReadonlyArray<string>;
+  readonly aheadCount: number;
+  readonly behindCount: number;
+}): Disposable {
+  return answerRpc(WS_METHODS.subscribeVcsStatus, () =>
+    Stream.concat(
+      Stream.make({
+        _tag: "snapshot" as const,
+        local: {
+          isRepo: true,
+          hasPrimaryRemote: true,
+          isDefaultRef: false,
+          refName: "feature",
+          hasWorkingTreeChanges: input.files.length > 0,
+          workingTree: {
+            files: input.files.map((path) => ({ path, insertions: 2, deletions: 1 })),
+            insertions: input.files.length * 2,
+            deletions: input.files.length,
+          },
+        },
+        remote: {
+          hasUpstream: true,
+          aheadCount: input.aheadCount,
+          behindCount: input.behindCount,
+          pr: null,
+        },
+      }),
+      Stream.never,
+    ),
+  );
+}
+
+it("commits only the checked files and opens a change's diff at that file", async () => {
+  using _status = answerVcsStatus({
+    files: ["src/a.ts", "src/b.ts", "src/c.ts"],
+    aheadCount: 0,
+    behindCount: 0,
+  });
+  const actions: GitRunStackedActionInput[] = [];
+  using _action = answerRpc(WS_METHODS.gitRunStackedAction, (input: GitRunStackedActionInput) => {
+    actions.push(input);
+    return Stream.never;
+  });
+  await using workbench = await renderIdeWorkbench("thread-ide-commit", "scm");
+
+  await expect.element(page.getByRole("checkbox", { name: "Include src/b.ts" })).toBeVisible();
+  await page.getByRole("checkbox", { name: "Include src/b.ts" }).click();
+  await expect.element(page.getByText("2 of 3 files")).toBeVisible();
+  await page.getByRole("textbox", { name: "Commit message" }).fill("Add a and c");
+  await page.getByRole("button", { name: "Commit", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(actions).toEqual([
+      expect.objectContaining({
+        action: "commit",
+        commitMessage: "Add a and c",
+        filePaths: ["src/a.ts", "src/c.ts"],
+      }),
+    ]),
+  );
+
+  // Clicking a change shows the uncommitted diff scrolled to that file.
+  await page.getByRole("button", { name: /^src\/c\.ts/ }).click();
+  await vi.waitFor(() => {
+    expect(
+      selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, workbench.threadRef),
+    ).toMatchObject({ kind: "unstaged", filePath: "src/c.ts" });
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, workbench.threadRef)
+        .activeSurfaceId,
+    ).toBe("diff");
+  });
+});
+
+it("pulls and pushes from the Source Control header and opens a commit from the graph", async () => {
+  using _status = answerVcsStatus({ files: [], aheadCount: 2, behindCount: 1 });
+  const pulls: VcsPullInput[] = [];
+  using _pull = answerRpc(WS_METHODS.vcsPull, (input: VcsPullInput) => {
+    pulls.push(input);
+    return Effect.never;
+  });
+  const actions: GitRunStackedActionInput[] = [];
+  using _action = answerRpc(WS_METHODS.gitRunStackedAction, (input: GitRunStackedActionInput) => {
+    actions.push(input);
+    return Stream.never;
+  });
+  using _commits = answerRpc(WS_METHODS.reviewGetBranchCommits, () =>
+    Effect.succeed({
+      commits: [
+        {
+          sha: "b".repeat(40),
+          subject: "Second commit",
+          committedAt: "2026-11-30T10:00:00Z",
+          parents: ["a".repeat(40)],
+          decorations: ["HEAD -> feature"],
+        },
+        {
+          sha: "a".repeat(40),
+          subject: "First commit",
+          committedAt: "2026-11-29T10:00:00Z",
+          parents: [],
+          decorations: [],
+        },
+      ],
+      truncated: false,
+    }),
+  );
+  await using workbench = await renderIdeWorkbench("thread-ide-sync", "scm");
+
+  const pull = page.getByRole("button", { name: "Pull", exact: true });
+  await expect.element(pull).toHaveTextContent("1");
+  await expect
+    .element(page.getByRole("button", { name: "Push", exact: true }))
+    .toHaveTextContent("2");
+  await pull.click();
+  await vi.waitFor(() => expect(pulls).toHaveLength(1));
+
+  await page.getByRole("button", { name: /First commit/ }).click();
+  await vi.waitFor(() =>
+    expect(
+      selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, workbench.threadRef),
+    ).toMatchObject({ kind: "commit", sha: "a".repeat(40) }),
+  );
+  expect(actions).toEqual([]);
 });

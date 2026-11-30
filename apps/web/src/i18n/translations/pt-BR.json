@@ -13300,5 +13300,9 @@
   "3352a2856f96a7a6": "Controle do código-fonte",
   "216b5b3e169040e9": "Recolher tudo",
   "bdae5670d881c46c": "Pesquisar nos arquivos",
-  "ce7cd1d308feaf24": "Resultados da pesquisa"
+  "ce7cd1d308feaf24": "Resultados da pesquisa",
+  "7f525fe4af6616b3": "Falha no push",
+  "fd0b66778fa161a9": "Push",
+  "c81d0652aa652acb": "{selected} de {total} arquivos",
+  "5c3d6f25a1662336": "Abrir {path}"
 }

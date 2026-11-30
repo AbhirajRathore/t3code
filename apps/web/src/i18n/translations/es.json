@@ -13295,5 +13295,9 @@
   "3352a2856f96a7a6": "Control de código fuente",
   "216b5b3e169040e9": "Contraer todo",
   "bdae5670d881c46c": "Buscar en archivos",
-  "ce7cd1d308feaf24": "Resultados de búsqueda"
+  "ce7cd1d308feaf24": "Resultados de búsqueda",
+  "7f525fe4af6616b3": "Error al enviar los cambios",
+  "fd0b66778fa161a9": "Enviar",
+  "c81d0652aa652acb": "{selected} de {total} archivos",
+  "5c3d6f25a1662336": "Abrir {path}"
 }

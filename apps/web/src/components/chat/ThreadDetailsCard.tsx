@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { ThreadDetailsDockedContext } from "./threadDetailsDock";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { ScrollArea } from "../ui/scroll-area";
 import { cn } from "../../lib/utils";
@@ -125,7 +126,7 @@ export function ThreadDetailsCard({
         className="flex h-full min-w-max items-center [&_[data-thread-details-block]]:flex [&_[data-thread-details-block]]:w-auto [&_[data-thread-details-block]]:flex-row [&_[data-thread-details-block-id=automations]]:hidden [&_[data-thread-details-block-id=context]]:hidden [&_[data-thread-details-block-id=machineLoad]]:hidden [&_[data-thread-details-block-id=relationships]]:hidden [&_[data-thread-details-block-id=repositories]]:hidden [&_[data-thread-details-block-id=servers]]:hidden [&_[data-thread-details-block-id=tasks]]:hidden [&_[data-thread-details-block-id=usage]]:hidden [&_[data-thread-details-unit]]:flex [&_[data-thread-details-unit]]:w-auto [&_[data-thread-details-unit]]:shrink-0 [&_[data-thread-details-unit]]:flex-row [&_[data-thread-details-unit]]:border-0"
         data-ide-status-items=""
       >
-        {children("full")}
+        <ThreadDetailsDockedContext value={true}>{children("full")}</ThreadDetailsDockedContext>
       </div>,
       statusHost,
     );

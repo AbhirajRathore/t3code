@@ -76,6 +76,7 @@ import { ComboboxItem, ComboboxTrigger } from "./ui/combobox";
 import { ComposerControl } from "./chat/ComposerControl";
 import { MiddleTruncate } from "./ui/middle-truncate";
 import { BranchPicker, BranchPickerRefItem } from "./BranchPicker";
+import { useThreadDetailsDocked } from "./chat/threadDetailsDock";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
 export interface BranchToolbarBranchSelectorHandle {
@@ -129,6 +130,7 @@ export function BranchToolbarBranchSelector({
   onComposerFocusRequest,
 }: BranchToolbarBranchSelectorProps) {
   const gt = useGT();
+  const docked = useThreadDetailsDocked();
   const messages = useMessages();
   const composerFloatingLayerProps = useComposerMenuProps();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
@@ -895,8 +897,12 @@ export function BranchToolbarBranchSelector({
       }
       popupProps={{
         align: displayMode === "panel" ? "start" : "end",
-        side: displayMode === "panel" ? "bottom" : "top",
-        className: cn("flex flex-col", displayMode === "panel" ? "w-(--anchor-width)" : "w-80"),
+        // Docked in the status bar the trigger sits at the window's bottom edge and is narrow.
+        side: displayMode === "panel" && !docked ? "bottom" : "top",
+        className: cn(
+          "flex flex-col",
+          displayMode === "panel" && !docked ? "w-(--anchor-width)" : "w-80",
+        ),
         ...(displayMode === "toolbar" ? composerFloatingLayerProps : {}),
       }}
     >
@@ -959,7 +965,7 @@ export function BranchToolbarBranchSelector({
             </ComposerContextLabel>
           </ComboboxTrigger>
         </span>
-        {displayMode === "panel" ? (
+        {displayMode === "panel" && !docked ? (
           <ThreadDetailsThreadPrRows
             threadRef={threadRef}
             project={activeProject}
@@ -968,7 +974,7 @@ export function BranchToolbarBranchSelector({
             onActed={() => branchStatusQuery.refresh()}
           />
         ) : null}
-        {displayMode === "panel" ? (
+        {displayMode === "panel" && !docked ? (
           <ThreadDetailsIssueRows links={linkedIssues} threadRef={threadRef} />
         ) : null}
       </div>

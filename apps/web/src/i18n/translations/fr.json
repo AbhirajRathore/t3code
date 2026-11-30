@@ -13300,5 +13300,9 @@
   "3352a2856f96a7a6": "Contrôle de code source",
   "216b5b3e169040e9": "Tout réduire",
   "bdae5670d881c46c": "Rechercher dans les fichiers",
-  "ce7cd1d308feaf24": "Résultats de recherche"
+  "ce7cd1d308feaf24": "Résultats de recherche",
+  "7f525fe4af6616b3": "Échec du push",
+  "fd0b66778fa161a9": "Push",
+  "c81d0652aa652acb": "{selected} fichiers sur {total}",
+  "5c3d6f25a1662336": "Ouvrir {path}"
 }

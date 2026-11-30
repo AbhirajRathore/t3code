@@ -22,8 +22,20 @@ export interface ToolCallDiffTarget {
 export type DiffPanelSelection =
   | ({ kind: "tool-call" } & ToolCallDiffTarget)
   | { kind: "branch"; baseRef: string | null }
-  | { kind: "unstaged" }
-  | { kind: "commit"; sha: string; baseRef: string | null }
+  | {
+      kind: "unstaged";
+      /** A changed file to scroll to, from the repository root. */
+      filePath?: string | null;
+      revealRequestId?: number;
+    }
+  | {
+      kind: "commit";
+      sha: string;
+      baseRef: string | null;
+      /** A file of the commit to scroll to, from the repository root. */
+      filePath?: string | null;
+      revealRequestId?: number;
+    }
   | {
       kind: "turn";
       turnId: RunId;
@@ -44,7 +56,9 @@ interface DiffPanelStoreState {
   selectToolCall: (ref: ScopedThreadRef, target: ToolCallDiffTarget) => void;
   selectTurn: (ref: ScopedThreadRef, turnId: RunId, filePath?: string) => void;
   selectTurnRepository: (ref: ScopedThreadRef, turnId: RunId, repository: string | null) => void;
-  selectCommit: (ref: ScopedThreadRef, sha: string) => void;
+  selectCommit: (ref: ScopedThreadRef, sha: string, filePath?: string) => void;
+  /** Shows uncommitted changes scrolled to one file. */
+  selectWorkingTreeFile: (ref: ScopedThreadRef, filePath: string) => void;
   reconcileTurnSelection: (ref: ScopedThreadRef, availableTurnIds: ReadonlyArray<RunId>) => void;
   removeThread: (ref: ScopedThreadRef) => void;
 }
@@ -62,6 +76,13 @@ function branchBaseRef(
   return previous?.kind === "branch" || previous?.kind === "commit"
     ? previous.baseRef
     : (state.branchBaseRefByThreadKey[threadKey] ?? null);
+}
+
+// A new id for every request, so asking for the same file twice scrolls to it again.
+function nextRevealRequestId(previous: DiffPanelSelection | undefined): number {
+  return previous !== undefined && "revealRequestId" in previous
+    ? (previous.revealRequestId ?? 0) + 1
+    : 1;
 }
 
 export const useDiffPanelStore = create<DiffPanelStoreState>()(
@@ -151,16 +172,44 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
             },
           };
         }),
-      selectCommit: (ref, sha) =>
+      selectCommit: (ref, sha, filePath) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);
           const baseRef = branchBaseRef(state, threadKey);
           return {
             byThreadKey: {
               ...state.byThreadKey,
-              [threadKey]: { kind: "commit", sha, baseRef },
+              [threadKey]:
+                filePath === undefined
+                  ? { kind: "commit", sha, baseRef }
+                  : {
+                      kind: "commit",
+                      sha,
+                      baseRef,
+                      filePath,
+                      revealRequestId: nextRevealRequestId(state.byThreadKey[threadKey]),
+                    },
             },
             branchBaseRefByThreadKey: { ...state.branchBaseRefByThreadKey, [threadKey]: baseRef },
+          };
+        }),
+      selectWorkingTreeFile: (ref, filePath) =>
+        set((state) => {
+          const threadKey = scopedThreadKey(ref);
+          const previous = state.byThreadKey[threadKey];
+          return {
+            byThreadKey: {
+              ...state.byThreadKey,
+              [threadKey]: {
+                kind: "unstaged",
+                filePath,
+                revealRequestId: nextRevealRequestId(previous),
+              },
+            },
+            branchBaseRefByThreadKey:
+              previous?.kind === "branch" || previous?.kind === "commit"
+                ? { ...state.branchBaseRefByThreadKey, [threadKey]: previous.baseRef }
+                : state.branchBaseRefByThreadKey,
           };
         }),
       reconcileTurnSelection: (ref, availableTurnIds) =>
