@@ -1,7 +1,13 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  IssueTrackerKind,
+  SourceControlProviderKind,
   type GitRunStackedActionInput,
+  type IssueListEntry,
+  type IssueListInput,
+  type PullRequestListEntry,
+  type PullRequestListInput,
   type ProjectContentMatch,
   type ProjectSearchContentsInput,
   type VcsPullInput,
@@ -30,10 +36,12 @@ import {
 } from "~/workspaceLayoutMode";
 import {
   ENVIRONMENT_ID,
+  PROJECT_ID,
   answerRpc,
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
 import { IDE_ACTIVITY_STORAGE_KEY, type IdeSideActivity } from "./ideWorkbenchActivity";
@@ -57,7 +65,11 @@ vi.mock(
 );
 
 /** Renders the app on one thread in IDE layout, and restores the layout settings on dispose. */
-async function renderIdeWorkbench(threadId: string, activity: IdeSideActivity = "files") {
+async function renderIdeWorkbench(
+  threadId: string,
+  activity: IdeSideActivity = "files",
+  threadOverrides: Partial<FakeThread> = {},
+) {
   await page.viewport(1280, 800);
   localStorage.setItem(IDE_ACTIVITY_STORAGE_KEY, JSON.stringify(activity));
   writeLocalStorageValue(
@@ -67,7 +79,11 @@ async function renderIdeWorkbench(threadId: string, activity: IdeSideActivity = 
     WorkspaceLayoutMode,
   );
   // Its own checkout, so git status and history subscriptions are not an earlier test's.
-  const thread = { ...threadWithHistory(threadId, 1), worktreePath: `/workspace/${threadId}` };
+  const thread: FakeThread = {
+    ...threadWithHistory(threadId, 1),
+    worktreePath: `/workspace/${threadId}`,
+    ...threadOverrides,
+  };
   const environment = installFakeEnvironment([thread]);
   const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   __setClientSettingsForTests({
@@ -311,4 +327,110 @@ it("drives the workbench from the command palette", async () => {
 
   await runPaletteCommand("Git: Commit");
   await expect.element(page.getByRole("textbox", { name: "Commit message" })).toHaveFocus();
+});
+
+it("lists the project's pull requests and issues and opens one as an editor tab", async () => {
+  const pullRequest: PullRequestListEntry = {
+    provider: SourceControlProviderKind.make("github"),
+    host: "github.com",
+    projectId: PROJECT_ID,
+    projectTitle: "render",
+    repository: "example/render",
+    number: 7,
+    title: "Teach the workbench about pull requests",
+    url: "https://github.com/example/render/pull/7",
+    author: { login: "octocat", name: null, avatarUrl: null },
+    headBranch: "feat/prs",
+    baseBranch: "main",
+    state: "open",
+    isDraft: false,
+    mergeability: "mergeable",
+    additions: 3,
+    deletions: 1,
+    createdAt: "2026-11-01T00:00:00Z",
+    updatedAt: "2026-11-02T00:00:00Z",
+    viewerReviewRequested: false,
+    labels: [],
+  };
+  const issue: IssueListEntry = {
+    tracker: IssueTrackerKind.make("github"),
+    host: "github.com",
+    scope: "example/render",
+    key: "12",
+    displayKey: "#12",
+    title: "Side bar forgets its width",
+    url: "https://github.com/example/render/issues/12",
+    author: null,
+    state: { category: "open", name: "Open" },
+    createdAt: "2026-11-01T00:00:00Z",
+    updatedAt: "2026-11-02T00:00:00Z",
+    closedAt: null,
+    assignees: [],
+    labels: [],
+    commentCount: 0,
+    projectId: PROJECT_ID,
+    projectTitle: "render",
+  };
+  const prQueries: PullRequestListInput[] = [];
+  using _prs = answerRpc(WS_METHODS.pullRequestsList, (input: PullRequestListInput) => {
+    prQueries.push(input);
+    return Effect.succeed({
+      viewers: {},
+      providers: [],
+      entries: [pullRequest],
+      errors: [],
+      truncated: false,
+      nextCursors: {},
+    });
+  });
+  const issueQueries: IssueListInput[] = [];
+  using _issues = answerRpc(WS_METHODS.issuesList, (input: IssueListInput) => {
+    issueQueries.push(input);
+    return Effect.succeed({
+      viewers: {},
+      trackers: [],
+      entries: [issue],
+      errors: [],
+      nextCursors: {},
+    });
+  });
+  // A thread with a linked issue turns the environment's issues capability on.
+  await using workbench = await renderIdeWorkbench("thread-ide-trackers", "pullRequests", {
+    issues: [
+      {
+        projectId: PROJECT_ID,
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        scope: "example/render",
+        key: "12",
+        url: issue.url,
+        source: "manual",
+        linkedAt: "2026-01-01T00:00:00.000Z",
+        displayKey: "#12",
+        title: issue.title,
+      },
+    ],
+  });
+
+  await page.getByText(pullRequest.title).click();
+  expect(prQueries[0]).toMatchObject({ state: "open", projectId: PROJECT_ID });
+  await vi.waitFor(() =>
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, workbench.threadRef)
+        .surfaces,
+    ).toContainEqual(expect.objectContaining({ kind: "pull-request", number: 7 })),
+  );
+
+  await page
+    .getByRole("toolbar", { name: "Workbench" })
+    .getByRole("button", { name: "Issues", exact: true })
+    .click();
+  await page.getByText(issue.title).click();
+  expect(issueQueries[0]).toMatchObject({ state: "open", projectId: PROJECT_ID });
+  await vi.waitFor(() =>
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, workbench.threadRef)
+        .surfaces,
+    ).toContainEqual(expect.objectContaining({ kind: "issue", key: "12" })),
+  );
 });

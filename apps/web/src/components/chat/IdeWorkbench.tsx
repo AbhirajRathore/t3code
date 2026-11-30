@@ -1,6 +1,7 @@
 import type { EnvironmentId, ProjectId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
+  CircleDot,
   FileDiff,
   Files,
   GitBranch,
@@ -17,8 +18,10 @@ import { isMacPlatform } from "~/lib/utils";
 import FileBrowserPanel from "../files/FileBrowserPanel";
 import { Button } from "../ui/button";
 import { IdeSearchPanel } from "./IdeSearchPanel";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { IdeSidePanel } from "./IdeSidePanel";
 import { IdeSourceControl, useIdeGitSync } from "./IdeSourceControl";
+import { IdeIssuesPanel, IdePullRequestsPanel } from "./IdeTrackerPanels";
 import { type IdeSideActivity, nextIdeActivity, useIdeActivity } from "./ideWorkbenchActivity";
 import { type IdeWorkbenchAction, subscribeIdeWorkbenchAction } from "./ideWorkbenchBus";
 
@@ -55,6 +58,8 @@ export function IdeWorkbench(props: {
   readonly onToggleTerminal: () => void;
   readonly onAddBrowser: () => void;
   readonly browserAvailable: boolean;
+  readonly pullRequestsAvailable: boolean;
+  readonly issuesAvailable: boolean;
   readonly diffAvailable: boolean;
   readonly terminalAvailable: boolean;
   readonly terminal: ReactNode;
@@ -103,6 +108,15 @@ export function IdeWorkbench(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to workbench requests from shortcuts and the command palette for as long as the workbench is mounted
   useEffect(() => subscribeIdeWorkbenchAction(handleAction), [handleAction]);
 
+  const trackerScope =
+    props.environmentId !== null && props.projectId !== undefined && props.threadRef !== null
+      ? {
+          environmentId: props.environmentId,
+          projectId: props.projectId,
+          threadRef: props.threadRef,
+        }
+      : null;
+
   const items: ReadonlyArray<IdeActivityItem> = [
     {
       kind: "side",
@@ -124,6 +138,20 @@ export function IdeWorkbench(props: {
       icon: GitBranch,
       label: gt("Source Control"),
       available: hasWorkspace && props.threadId !== null,
+    },
+    {
+      kind: "side",
+      id: "pullRequests",
+      icon: PullRequestGlyph.pullRequest,
+      label: gt("Pull Requests"),
+      available: props.pullRequestsAvailable && trackerScope !== null,
+    },
+    {
+      kind: "side",
+      id: "issues",
+      icon: CircleDot,
+      label: gt("Issues"),
+      available: props.issuesAvailable && trackerScope !== null,
     },
     {
       kind: "action",
@@ -197,8 +225,18 @@ export function IdeWorkbench(props: {
             />
           </IdeSidePanel>
         );
-      default:
-        return null;
+      case "pullRequests":
+        return trackerScope === null ? null : (
+          <IdeSidePanel dataAttribute="data-ide-pull-requests-panel" windowChrome={windowChrome}>
+            <IdePullRequestsPanel {...trackerScope} />
+          </IdeSidePanel>
+        );
+      case "issues":
+        return trackerScope === null ? null : (
+          <IdeSidePanel dataAttribute="data-ide-issues-panel" windowChrome={windowChrome}>
+            <IdeIssuesPanel {...trackerScope} />
+          </IdeSidePanel>
+        );
     }
   })();
 

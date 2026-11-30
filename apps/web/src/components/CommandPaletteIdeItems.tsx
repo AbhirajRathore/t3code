@@ -2,6 +2,7 @@ import { useGT } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  CircleDotIcon,
   FilesIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
@@ -10,6 +11,7 @@ import {
 
 import { type CommandPaletteActionItem, ITEM_ICON_CLASS } from "./CommandPalette.logic";
 import { dispatchIdeWorkbenchAction, isIdeWorkbenchMounted } from "./chat/ideWorkbenchBus";
+import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 
 /** Palette commands that drive the IDE workbench. Empty while no workbench is mounted. */
 export function useCommandPaletteIdeItems(): ReadonlyArray<CommandPaletteActionItem> {
@@ -53,6 +55,20 @@ export function useCommandPaletteIdeItems(): ReadonlyArray<CommandPaletteActionI
       ["source control", "git", "changes", "scm", "side bar", "workbench"],
       <GitBranchIcon className={ITEM_ICON_CLASS} />,
       () => dispatchIdeWorkbenchAction({ type: "show", activity: "scm" }),
+    ),
+    item(
+      "show-pull-requests",
+      gt("View: Show Pull Requests"),
+      ["pull requests", "prs", "review", "side bar", "workbench"],
+      <PullRequestGlyph.pullRequest className={ITEM_ICON_CLASS} />,
+      () => dispatchIdeWorkbenchAction({ type: "show", activity: "pullRequests" }),
+    ),
+    item(
+      "show-issues",
+      gt("View: Show Issues"),
+      ["issues", "tickets", "bugs", "side bar", "workbench"],
+      <CircleDotIcon className={ITEM_ICON_CLASS} />,
+      () => dispatchIdeWorkbenchAction({ type: "show", activity: "issues" }),
     ),
     item(
       "git-commit",

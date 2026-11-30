@@ -13311,5 +13311,13 @@
   "de2a2ce686189091": "Git : Commit",
   "7af7c460e89f630e": "Git : Pull",
   "1d18099a141153fe": "Git : Push",
-  "3424a3fa3ca585d3": "Fichier : Enregistrer"
+  "3424a3fa3ca585d3": "Fichier : Enregistrer",
+  "ffa8a9c0406d0a42": "Affichage : Afficher les pull requests",
+  "056de085f16961c6": "Affichage : Afficher les tickets",
+  "b2be70822d55f16a": "Ouvertes",
+  "045741aa62df51f8": "Toutes",
+  "9352accc4a266db4": "Pull requests",
+  "0623476df5302d11": "Chargement des tickets",
+  "0715b54e416f7f14": "Aucun ticket",
+  "ffdb91f33881fca0": "Tickets"
 }

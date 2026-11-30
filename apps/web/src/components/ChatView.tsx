@@ -4397,6 +4397,8 @@ export default function ChatView(props: ChatViewProps) {
       {ideLayout ? (
         <IdeWorkbench
           browserAvailable={canOperatePreview && browserAvailable}
+          pullRequestsAvailable={supportsPullRequests}
+          issuesAvailable={serverConfig?.environment.capabilities.issues === true}
           cwd={activeWorkspaceRoot ?? null}
           diffAvailable={diffAvailable}
           environmentId={activeThread.environmentId}
