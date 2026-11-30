@@ -4399,6 +4399,10 @@ export default function ChatView(props: ChatViewProps) {
           browserAvailable={canOperatePreview && browserAvailable}
           pullRequestsAvailable={supportsPullRequests}
           issuesAvailable={serverConfig?.environment.capabilities.issues === true}
+          workspaceEntryChanges={
+            serverConfig?.environment.capabilities.workspaceEntryChanges === true
+          }
+          workspaceTrash={serverConfig?.environment.capabilities.workspaceTrash === true}
           cwd={activeWorkspaceRoot ?? null}
           diffAvailable={diffAvailable}
           environmentId={activeThread.environmentId}

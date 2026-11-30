@@ -13327,5 +13327,22 @@
   "9352accc4a266db4": "Pull requesty",
   "0623476df5302d11": "Wczytywanie zgłoszeń",
   "0715b54e416f7f14": "Brak zgłoszeń",
-  "ffdb91f33881fca0": "Zgłoszenia"
+  "ffdb91f33881fca0": "Zgłoszenia",
+  "1c8f64c8542eca37": "Nowy plik…",
+  "f6bd0a9027ae2e40": "Nowy folder…",
+  "686327092eaea273": "Zmień nazwę…",
+  "d961f868c49531a7": "Usuń",
+  "cb47b5907e24179f": "Nowy plik",
+  "117072c3108e16ff": "Nowy folder",
+  "4530ce3527c51027": "Nazwa folderu",
+  "6bff24bb2454ff2b": "W {folder}",
+  "060bd5c5db42a9a6": "Nie udało się utworzyć pliku",
+  "fc9b97a44751ebb2": "Nie udało się utworzyć folderu",
+  "b9a54317b8da9024": "Nie udało się zmienić nazwy {name}",
+  "6da2854343c12a77": "Przenieść „{name}” do kosza?",
+  "6038552667ff5957": "Przenieść elementy ({count}) do kosza?",
+  "a5386736a1b465c2": "Trwale usunąć „{name}”?",
+  "89cbaad1dfacd1df": "Trwale usunąć elementy ({count})?",
+  "6209d5bb328c210a": "Ten serwer nie ma kosza, więc tej operacji nie można cofnąć.",
+  "383f51e285747dbb": "Nie udało się usunąć"
 }

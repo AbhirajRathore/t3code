@@ -13,7 +13,7 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { T, useGT, useMessages } from "gt-react";
-import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "lucide-react";
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, FilePlusIcon, FolderPlusIcon } from "lucide-react";
 import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -48,6 +48,11 @@ import { buildFileTreePathUpdates, shouldRebuildFileTree } from "./fileTreePathR
 import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
 import { useFileDownload } from "./useFileDownload";
+import { NewEntryDialog, type NewEntryRequest } from "./NewEntryDialog";
+import {
+  useWorkspaceEntryActions,
+  type WorkspaceEntryActionsConfig,
+} from "./useWorkspaceEntryActions";
 import { useProjectPathSearch } from "~/state/queries";
 import { isMacPlatform } from "~/lib/utils";
 import { type PreviewAction, subscribePreviewAction } from "../preview/previewActionBus";
@@ -67,6 +72,8 @@ interface FileBrowserPanelProps {
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
   answersPanelFind?: boolean;
+  /** Turns on New File, New Folder, Rename, and Delete. Never applies to host folders. */
+  entryActions?: WorkspaceEntryActionsConfig;
 }
 
 function treePath(entry: ProjectEntry): string {
@@ -182,6 +189,7 @@ export default function FileBrowserPanel({
   workspaceMutationId,
   hostFolder = false,
   answersPanelFind = false,
+  entryActions: entryActionsConfig,
 }: FileBrowserPanelProps) {
   const panelPath = (relativePath: string) =>
     hostFolder ? joinHostPath(cwd, relativePath) : relativePath;
@@ -203,6 +211,17 @@ export default function FileBrowserPanel({
   } = useDirectoryEntries(environmentId, cwd);
   const [query, setQuery] = useState("");
   const [expandAll, setExpandAll] = useState(false);
+  const [newEntry, setNewEntry] = useState<NewEntryRequest | null>(null);
+  const entryActions = useWorkspaceEntryActions({
+    environmentId,
+    cwd,
+    config: hostFolder ? undefined : entryActionsConfig,
+  });
+  const canRenameEntries = useStableCallback(() => entryActions.enabled);
+  // Set by an inline rename, which moves the row itself before the server's listing catches up.
+  const treeRenamedRef = useRef(false);
+  // The context menu handler runs after the tree exists but is declared before it.
+  const treeModelRef = useRef<ReturnType<typeof useFileTree>["model"] | null>(null);
   const pathSearch = useProjectPathSearch(
     { environmentId, cwd: hostFolder ? null : cwd, query: query.slice(0, 256) },
     200,
@@ -267,6 +286,14 @@ export default function FileBrowserPanel({
             { id: "copy-path", label: gt("Copy path") },
             { id: "copy-mention", label: gt("Copy mention") },
             { id: "add-to-chat", label: gt("Add to chat") },
+            ...(entryActions.enabled
+              ? [
+                  { id: "new-file", label: gt("New file…") },
+                  { id: "new-folder", label: gt("New folder…") },
+                  { id: "rename", label: gt("Rename…") },
+                  { id: "delete", label: gt("Delete", { $context: "verb, removes a file" }) },
+                ]
+              : []),
           ],
           position,
           pointerIsFresh ? pointer.source : undefined,
@@ -277,6 +304,26 @@ export default function FileBrowserPanel({
           fileMenuItems.some((entry) => entry.id === clicked) || clicked.startsWith("editor:");
         if (isFileMenuAction) {
           await fileContextMenu.activate(clicked as FileContextMenuAction, fileTarget);
+          return;
+        }
+        if (clicked === "new-file" || clicked === "new-folder") {
+          const folder =
+            item.kind === "directory"
+              ? relativePath
+              : relativePath.slice(0, Math.max(0, relativePath.lastIndexOf("/")));
+          setNewEntry({ kind: clicked === "new-file" ? "file" : "directory", folder });
+          return;
+        }
+        if (clicked === "rename") {
+          treeModelRef.current?.startRenaming(item.path);
+          return;
+        }
+        if (clicked === "delete") {
+          // The clicked row and, when it is part of the selection, every selected row.
+          const selected = (treeModelRef.current?.getSelectedPaths() ?? []).map((path) =>
+            path.replace(/\/$/, ""),
+          );
+          await entryActions.remove(selected.includes(relativePath) ? selected : [relativePath]);
           return;
         }
         if (clicked === "open-preview") {
@@ -340,6 +387,15 @@ export default function FileBrowserPanel({
       },
     },
     dragAndDrop: { canDrop: () => false },
+    // F2 and the Rename menu item edit a row's name in place.
+    renaming: {
+      canRename: () => canRenameEntries(),
+      onRename: ({ sourcePath, destinationPath }) => {
+        treeRenamedRef.current = true;
+        void entryActions.rename(sourcePath.replace(/\/$/, ""), destinationPath.replace(/\/$/, ""));
+      },
+      onError: (message) => toastManager.add({ type: "error", title: message }),
+    },
     density: "compact",
     fileTreeSearchMode: "hide-non-matches",
     flattenEmptyDirectories: true,
@@ -521,6 +577,18 @@ export default function FileBrowserPanel({
     // Renders the rows again, so each one on screen revalidates the folders it comes from.
     model.setComposition(model.getComposition());
   };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the tree model to the context menu handler, which is declared before the tree is created
+  useEffect(() => {
+    treeModelRef.current = model;
+  }, [model]);
+  useWorkspaceMutationRefresh({
+    mutationId: entryActions.changeCount > 0 ? String(entryActions.changeCount) : null,
+    refresh: () => {
+      refreshDirectories();
+      if (query.trim()) pathSearch.refresh();
+    },
+    resourceKey: `file-entries:${environmentId}:${cwd}`,
+  });
   const handleRefresh = () => {
     refreshDirectories();
     if (query.trim()) pathSearch.refresh();
@@ -547,7 +615,11 @@ export default function FileBrowserPanel({
       return;
     }
     const updates = buildFileTreePathUpdates(previousTreePaths, treePaths);
-    if (shouldRebuildFileTree(previousTreePaths, treePaths, updates)) {
+    // An inline rename already moved its row in the tree, so a diff from the old paths would
+    // remove a row that is gone; rebuild from what the server lists instead.
+    const renamedInTree = treeRenamedRef.current;
+    treeRenamedRef.current = false;
+    if (renamedInTree || shouldRebuildFileTree(previousTreePaths, treePaths, updates)) {
       // A reset keeps old search matches, so search closes first and recomputes afterwards.
       const activeSearch = model.isSearchOpen() ? model.getSearchValue() : null;
       if (activeSearch !== null) model.closeSearch();
@@ -657,6 +729,24 @@ export default function FileBrowserPanel({
       onKeyDown={(event) => {
         stopFollowingReveal();
         const isModPressed = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+        const typing =
+          event.target instanceof HTMLElement &&
+          (event.target.isContentEditable || event.target.closest("input, textarea") !== null);
+        // Delete, or Mod+Backspace as in Finder and VS Code, removes the selected rows.
+        if (
+          entryActions.enabled &&
+          !typing &&
+          !event.altKey &&
+          !event.shiftKey &&
+          (event.key === "Delete" || (event.key === "Backspace" && isModPressed))
+        ) {
+          const selected = model.getSelectedPaths().map((path) => path.replace(/\/$/, ""));
+          if (selected.length > 0) {
+            event.preventDefault();
+            void entryActions.remove(selected);
+          }
+          return;
+        }
         if (!isModPressed || event.altKey || event.shiftKey || event.key.toLowerCase() !== "f")
           return;
         event.preventDefault();
@@ -668,6 +758,38 @@ export default function FileBrowserPanel({
         data-surface-subheader
       >
         <RefreshFilesButton isPending={isPending} onRefresh={handleRefresh} />
+        {entryActions.enabled ? (
+          <>
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  aria-label={gt("New file")}
+                  onClick={() => setNewEntry({ kind: "file", folder: "" })}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                />
+              }
+              label={gt("New file")}
+            >
+              <FilePlusIcon className="size-3.5" />
+            </SharedTooltipTrigger>
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  aria-label={gt("New folder")}
+                  onClick={() => setNewEntry({ kind: "directory", folder: "" })}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                />
+              }
+              label={gt("New folder")}
+            >
+              <FolderPlusIcon className="size-3.5" />
+            </SharedTooltipTrigger>
+          </>
+        ) : null}
         <FileSearchField
           ref={searchInputRef}
           name="project-files-search"
@@ -772,6 +894,16 @@ export default function FileBrowserPanel({
           onPointerOver={titleClippedPierreTreeRow}
         />
       )}
+      <NewEntryDialog
+        onCancel={() => setNewEntry(null)}
+        onCreate={async (kind, relativePath) => {
+          const created = await entryActions.create(kind, relativePath);
+          // VS Code opens a file it just created.
+          if (created && kind === "file") onOpenFile(panelPath(relativePath));
+          return created;
+        }}
+        request={newEntry}
+      />
     </div>
   );
 }

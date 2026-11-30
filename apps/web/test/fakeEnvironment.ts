@@ -72,6 +72,8 @@ const descriptor = {
     sideChats: true,
     freshContext: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
+    workspaceEntryChanges: true,
+    workspaceTrash: true,
   },
 };
 const auth = {

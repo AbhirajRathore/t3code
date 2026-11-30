@@ -23,6 +23,19 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { vi } from "vite-plus/test";
 
+// Tests never touch the real trash: the mock records the request and removes the entry instead.
+const trash = vi.hoisted(() => ({ available: true, moved: [] as string[] }));
+vi.mock("./workspaceTrash.ts", async () => {
+  const fsp = await vi.importActual<typeof NodeFSP>("node:fs/promises");
+  return {
+    isTrashAvailable: () => trash.available,
+    moveToTrash: async (absolutePath: string) => {
+      trash.moved.push(absolutePath);
+      await fsp.rm(absolutePath, { recursive: true });
+    },
+  };
+});
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
   return { ...actual, realpath: vi.fn(actual.realpath), open: vi.fn(actual.open) };
@@ -978,6 +991,152 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           yield* workspaceFileSystem.writeFile({ cwd, relativePath, contents: "ok\n" });
           expect(yield* fileSystem.readFileString(path.join(cwd, relativePath))).toBe("ok\n");
         }
+      }),
+    );
+  });
+
+  describe("workspace entries", () => {
+    const exists = (absolutePath: string) =>
+      Effect.promise(() =>
+        NodeFSP.lstat(absolutePath).then(
+          () => true,
+          () => false,
+        ),
+      );
+
+    it.effect("creates an empty file or folder, and never replaces one", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "keep.md", "# keep\n");
+
+        yield* workspaceFileSystem.createEntry({ cwd, relativePath: "src/new.ts", kind: "file" });
+        yield* workspaceFileSystem.createEntry({ cwd, relativePath: "docs", kind: "directory" });
+        expect(yield* fileSystem.readFileString(path.join(cwd, "src/new.ts"))).toBe("");
+        expect((yield* fileSystem.stat(path.join(cwd, "docs"))).type).toBe("Directory");
+
+        const error = yield* workspaceFileSystem
+          .createEntry({ cwd, relativePath: "keep.md", kind: "file" })
+          .pipe(Effect.flip);
+        expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceEntryExistsError);
+        expect(yield* fileSystem.readFileString(path.join(cwd, "keep.md"))).toBe("# keep\n");
+      }),
+    );
+
+    it.effect("renames into a new folder and refuses a taken destination", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "a.md", "A");
+        yield* writeTextFile(cwd, "b.md", "B");
+
+        const renamed = yield* workspaceFileSystem.renameEntry({
+          cwd,
+          fromPath: "a.md",
+          toPath: "notes/a-renamed.md",
+        });
+        expect(renamed.relativePath).toBe("notes/a-renamed.md");
+        expect(yield* fileSystem.readFileString(path.join(cwd, "notes/a-renamed.md"))).toBe("A");
+        expect(yield* exists(path.join(cwd, "a.md"))).toBe(false);
+
+        const taken = yield* workspaceFileSystem
+          .renameEntry({ cwd, fromPath: "b.md", toPath: "notes/a-renamed.md" })
+          .pipe(Effect.flip);
+        expect(taken).toBeInstanceOf(WorkspaceFileSystem.WorkspaceEntryExistsError);
+        expect(yield* fileSystem.readFileString(path.join(cwd, "b.md"))).toBe("B");
+
+        const missing = yield* workspaceFileSystem
+          .renameEntry({ cwd, fromPath: "gone.md", toPath: "c.md" })
+          .pipe(Effect.flip);
+        expect(missing).toBeInstanceOf(WorkspaceFileSystem.WorkspaceEntryMissingError);
+
+        yield* workspaceFileSystem.createEntry({ cwd, relativePath: "dir", kind: "directory" });
+        const intoItself = yield* workspaceFileSystem
+          .renameEntry({ cwd, fromPath: "dir", toPath: "dir/inner" })
+          .pipe(Effect.flip);
+        expect(intoItself).toBeInstanceOf(WorkspaceFileSystem.WorkspaceRootEntryError);
+      }),
+    );
+
+    it.effect("deletes for good or to the trash, and checks every path first", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "old.md", "old");
+        yield* writeTextFile(cwd, "folder/inner.md", "inner");
+        yield* writeTextFile(cwd, "trashed.md", "trashed");
+        trash.moved = [];
+
+        const permanent = yield* workspaceFileSystem.deleteEntries({
+          cwd,
+          paths: ["old.md", "folder"],
+          mode: "permanent",
+        });
+        expect(permanent).toEqual({ deleted: ["old.md", "folder"], mode: "permanent" });
+        expect(yield* exists(path.join(cwd, "folder"))).toBe(false);
+        expect(trash.moved).toEqual([]);
+
+        const trashed = yield* workspaceFileSystem.deleteEntries({
+          cwd,
+          paths: ["trashed.md"],
+          mode: "trash",
+        });
+        expect(trashed.deleted).toEqual(["trashed.md"]);
+        expect(trash.moved).toHaveLength(1);
+        expect(trash.moved[0]?.endsWith("trashed.md")).toBe(true);
+
+        // One bad path refuses the whole request before anything is removed.
+        yield* writeTextFile(cwd, "survivor.md", "still here");
+        const outside = yield* workspaceFileSystem
+          .deleteEntries({ cwd, paths: ["survivor.md", "../escape.md"], mode: "permanent" })
+          .pipe(Effect.flip);
+        expect(outside).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+        expect(yield* exists(path.join(cwd, "survivor.md"))).toBe(true);
+
+        yield* writeTextFile(cwd, ".git/HEAD", "ref: refs/heads/main\n");
+        const gitFolder = yield* workspaceFileSystem
+          .deleteEntries({ cwd, paths: [".git"], mode: "permanent" })
+          .pipe(Effect.flip);
+        expect(gitFolder).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+        expect(yield* exists(path.join(cwd, ".git/HEAD"))).toBe(true);
+      }),
+    );
+
+    it.effect("refuses the trash where the machine has none", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "keep.md", "keep");
+        trash.available = false;
+        yield* Effect.addFinalizer(() => Effect.sync(() => (trash.available = true)));
+
+        const error = yield* workspaceFileSystem
+          .deleteEntries({ cwd, paths: ["keep.md"], mode: "trash" })
+          .pipe(Effect.flip);
+        expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceTrashUnavailableError);
+        expect(yield* exists(path.join(cwd, "keep.md"))).toBe(true);
+      }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)("deletes a symbolic link, never what it points to", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "real/target.md", "target");
+        yield* Effect.promise(() =>
+          NodeFSP.symlink(path.join(cwd, "real"), path.join(cwd, "link"), "dir"),
+        );
+
+        yield* workspaceFileSystem.deleteEntries({ cwd, paths: ["link"], mode: "permanent" });
+        expect(yield* exists(path.join(cwd, "link"))).toBe(false);
+        expect(yield* exists(path.join(cwd, "real/target.md"))).toBe(true);
       }),
     );
   });

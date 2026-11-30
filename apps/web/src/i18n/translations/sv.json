@@ -13326,5 +13326,22 @@
   "9352accc4a266db4": "Pull requests",
   "0623476df5302d11": "Läser in ärenden",
   "0715b54e416f7f14": "Inga ärenden",
-  "ffdb91f33881fca0": "Ärenden"
+  "ffdb91f33881fca0": "Ärenden",
+  "1c8f64c8542eca37": "Ny fil…",
+  "f6bd0a9027ae2e40": "Ny mapp…",
+  "686327092eaea273": "Byt namn…",
+  "d961f868c49531a7": "Ta bort",
+  "cb47b5907e24179f": "Ny fil",
+  "117072c3108e16ff": "Ny mapp",
+  "4530ce3527c51027": "Mappnamn",
+  "6bff24bb2454ff2b": "I {folder}",
+  "060bd5c5db42a9a6": "Det gick inte att skapa filen",
+  "fc9b97a44751ebb2": "Det gick inte att skapa mappen",
+  "b9a54317b8da9024": "Det gick inte att byta namn på {name}",
+  "6da2854343c12a77": "Flytta ”{name}” till papperskorgen?",
+  "6038552667ff5957": "Flytta {count} objekt till papperskorgen?",
+  "a5386736a1b465c2": "Ta bort ”{name}” permanent?",
+  "89cbaad1dfacd1df": "Ta bort {count} objekt permanent?",
+  "6209d5bb328c210a": "Den här servern har ingen papperskorg, så det går inte att ångra.",
+  "383f51e285747dbb": "Det gick inte att ta bort"
 }

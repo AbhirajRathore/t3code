@@ -92,6 +92,7 @@ import {
   ProjectSearchContentsError,
   ProjectSearchEntriesError,
   ProjectWriteFileError,
+  ProjectFileEntryError,
   ProjectMutationError,
   ProviderUploadFeedbackError,
   ProviderSetupError,
@@ -730,6 +731,14 @@ function projectFileFailureContext(
       return { failure: "path_not_file", resolvedPath: error.resolvedPath };
     case "WorkspaceBinaryFileError":
       return { failure: "binary_file", resolvedPath: error.resolvedPath };
+    case "WorkspaceEntryExistsError":
+      return { failure: "entry_exists", resolvedPath: error.resolvedPath };
+    case "WorkspaceEntryMissingError":
+      return { failure: "entry_missing", resolvedPath: error.resolvedPath };
+    case "WorkspaceRootEntryError":
+      return { failure: "workspace_root" };
+    case "WorkspaceTrashUnavailableError":
+      return { failure: "trash_unavailable" };
     default:
       return unexpectedCompatibilityError(error);
   }
@@ -3259,6 +3268,45 @@ export const layerWsRpc = (
                 new ProjectWriteFileError({
                   cwd: input.cwd,
                   relativePath: input.relativePath,
+                  ...projectFileFailureContext(cause),
+                  cause,
+                }),
+            ),
+          ),
+        [WS_METHODS.projectsCreateEntry]: (input) =>
+          workspaceFileSystem.createEntry(input).pipe(
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+            Effect.mapError(
+              (cause) =>
+                new ProjectFileEntryError({
+                  cwd: input.cwd,
+                  relativePath: input.relativePath,
+                  ...projectFileFailureContext(cause),
+                  cause,
+                }),
+            ),
+          ),
+        [WS_METHODS.projectsRenameEntry]: (input) =>
+          workspaceFileSystem.renameEntry(input).pipe(
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+            Effect.mapError(
+              (cause) =>
+                new ProjectFileEntryError({
+                  cwd: input.cwd,
+                  relativePath: input.fromPath,
+                  ...projectFileFailureContext(cause),
+                  cause,
+                }),
+            ),
+          ),
+        [WS_METHODS.projectsDeleteEntries]: (input) =>
+          workspaceFileSystem.deleteEntries(input).pipe(
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+            Effect.mapError(
+              (cause) =>
+                new ProjectFileEntryError({
+                  cwd: input.cwd,
+                  relativePath: input.paths[0] ?? input.cwd,
                   ...projectFileFailureContext(cause),
                   cause,
                 }),

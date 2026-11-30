@@ -6,7 +6,13 @@ import type {
   FilesystemEntryMetadata,
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
+  ProjectCreateEntryInput,
+  ProjectCreateEntryResult,
+  ProjectDeleteEntriesInput,
+  ProjectDeleteEntriesResult,
   ProjectReadFileInput,
+  ProjectRenameEntryInput,
+  ProjectRenameEntryResult,
   ProjectReadFileResult,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
@@ -28,6 +34,7 @@ import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
+import { isTrashAvailable, moveToTrash } from "./workspaceTrash.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
 
@@ -53,6 +60,9 @@ export class WorkspaceFileSystemOperationError extends Schema.TaggedError<Worksp
       "close",
       "make-directory",
       "write-file",
+      "rename",
+      "remove",
+      "trash",
     ]),
     cause: Schema.Defect(),
   },
@@ -102,11 +112,51 @@ export class WorkspaceBinaryFileError extends Schema.TaggedError<WorkspaceBinary
   }
 }
 
+export class WorkspaceEntryExistsError extends Schema.TaggedError<WorkspaceEntryExistsError>()(
+  "WorkspaceEntryExistsError",
+  { workspaceRoot: Schema.String, relativePath: Schema.String, resolvedPath: Schema.String },
+) {
+  override get message(): string {
+    return `'${this.relativePath}' already exists in '${this.workspaceRoot}'.`;
+  }
+}
+
+export class WorkspaceEntryMissingError extends Schema.TaggedError<WorkspaceEntryMissingError>()(
+  "WorkspaceEntryMissingError",
+  { workspaceRoot: Schema.String, relativePath: Schema.String, resolvedPath: Schema.String },
+) {
+  override get message(): string {
+    return `'${this.relativePath}' does not exist in '${this.workspaceRoot}'.`;
+  }
+}
+
+export class WorkspaceRootEntryError extends Schema.TaggedError<WorkspaceRootEntryError>()(
+  "WorkspaceRootEntryError",
+  { workspaceRoot: Schema.String, relativePath: Schema.String },
+) {
+  override get message(): string {
+    return `The workspace folder '${this.workspaceRoot}' cannot be renamed or deleted from inside it.`;
+  }
+}
+
+export class WorkspaceTrashUnavailableError extends Schema.TaggedError<WorkspaceTrashUnavailableError>()(
+  "WorkspaceTrashUnavailableError",
+  { workspaceRoot: Schema.String, relativePath: Schema.String },
+) {
+  override get message(): string {
+    return "This server has no trash to move files to.";
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
   WorkspacePathNotFileError,
   WorkspaceBinaryFileError,
+  WorkspaceEntryExistsError,
+  WorkspaceEntryMissingError,
+  WorkspaceRootEntryError,
+  WorkspaceTrashUnavailableError,
 ]);
 export type WorkspaceFileSystemError = typeof WorkspaceFileSystemError.Type;
 
@@ -128,6 +178,33 @@ export class WorkspaceFileSystem extends Context.Service<
       input: ProjectWriteFileInput,
     ) => Effect.Effect<
       ProjectWriteFileResult,
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
+    >;
+    /** Creates an empty file or folder inside a known workspace; never replaces one. */
+    readonly createEntry: (
+      input: ProjectCreateEntryInput,
+    ) => Effect.Effect<
+      ProjectCreateEntryResult,
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
+    >;
+    /** Renames or moves an entry within a known workspace; never replaces the destination. */
+    readonly renameEntry: (
+      input: ProjectRenameEntryInput,
+    ) => Effect.Effect<
+      ProjectRenameEntryResult,
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
+    >;
+    /** Moves entries to the trash, or removes them, inside a known workspace. */
+    readonly deleteEntries: (
+      input: ProjectDeleteEntriesInput,
+    ) => Effect.Effect<
+      ProjectDeleteEntriesResult,
       | WorkspaceFileSystemError
       | WorkspacePaths.WorkspacePathOutsideRootError
       | KnownWorkspaces.UnknownWorkspaceError
@@ -165,6 +242,7 @@ export const make = Effect.gen(function* () {
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const isServerInternalPath = yield* makeIsServerInternalPath;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const hostPlatform = yield* HostProcess.Platform;
 
   const toHostPath = (requestedPath: string) =>
     toHostDrivePath(requestedPath).pipe(
@@ -512,9 +590,10 @@ export const make = Effect.gen(function* () {
   });
 
   // Resolve existing ancestors and reject dangling links so creation cannot follow symlinks outside root.
-  const resolveWriteTarget = Effect.fn("WorkspaceFileSystem.resolveWriteTarget")(function* (
-    input: ProjectWriteFileInput,
-  ) {
+  const resolveWriteTarget = Effect.fn("WorkspaceFileSystem.resolveWriteTarget")(function* (input: {
+    readonly cwd: string;
+    readonly relativePath: string;
+  }) {
     const target = yield* workspacePaths.resolveRelativePathWithinRoot({
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
@@ -590,7 +669,197 @@ export const make = Effect.gen(function* () {
         resolvedPath: realTargetPath,
       });
     }
-    return { relativePath: target.relativePath, realTargetPath };
+    return {
+      relativePath: target.relativePath,
+      realTargetPath,
+      realWorkspaceRoot,
+      namedTargetPath,
+    };
+  });
+
+  const operationError =
+    (
+      input: { readonly cwd: string; readonly relativePath: string },
+      resolvedPath: string,
+      operation: WorkspaceFileSystemOperationError["operation"],
+    ) =>
+    (cause: unknown) =>
+      new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath,
+        operationPath: resolvedPath,
+        operation,
+        cause,
+      });
+
+  const lstatOrNull = (absolutePath: string) =>
+    Effect.promise(() => NodeFSP.lstat(absolutePath).catch(() => null));
+
+  /**
+   * An existing entry to rename or delete. A symbolic link is the link itself, not what it points
+   * to: its folder is resolved and checked instead, so the link's target is never touched.
+   */
+  const resolveExistingEntry = Effect.fn("WorkspaceFileSystem.resolveExistingEntry")(
+    function* (input: { readonly cwd: string; readonly relativePath: string }) {
+      const target = yield* resolveWriteTarget(input);
+      const named = yield* lstatOrNull(target.namedTargetPath);
+      if (named === null) {
+        return yield* new WorkspaceEntryMissingError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: target.realTargetPath,
+        });
+      }
+      const entryPath = named.isSymbolicLink()
+        ? path.join(
+            yield* Effect.tryPromise({
+              try: () => NodeFSP.realpath(path.dirname(target.namedTargetPath)),
+              catch: operationError(input, target.namedTargetPath, "realpath-target"),
+            }),
+            path.basename(target.namedTargetPath),
+          )
+        : target.realTargetPath;
+      if (
+        entryPath === target.realWorkspaceRoot ||
+        !isInsideRealRoot(target.realWorkspaceRoot, path.dirname(entryPath))
+      ) {
+        return yield* new WorkspaceRootEntryError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+        });
+      }
+      return { ...target, entryPath };
+    },
+  );
+
+  const createEntry: WorkspaceFileSystem["Service"]["createEntry"] = Effect.fn(
+    "WorkspaceFileSystem.createEntry",
+  )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
+    const target = yield* resolveWriteTarget(input);
+    if ((yield* lstatOrNull(target.realTargetPath)) !== null) {
+      return yield* new WorkspaceEntryExistsError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: target.realTargetPath,
+      });
+    }
+    yield* Effect.tryPromise({
+      try: () => NodeFSP.mkdir(path.dirname(target.realTargetPath), { recursive: true }),
+      catch: operationError(input, path.dirname(target.realTargetPath), "make-directory"),
+    });
+    yield* Effect.tryPromise({
+      try: async () => {
+        if (input.kind === "directory") {
+          await NodeFSP.mkdir(target.realTargetPath);
+          return;
+        }
+        // O_EXCL: a file that appeared since the check is not replaced.
+        const handle = await NodeFSP.open(
+          target.realTargetPath,
+          NodeFS.constants.O_WRONLY |
+            NodeFS.constants.O_CREAT |
+            NodeFS.constants.O_EXCL |
+            (NodeFS.constants.O_NOFOLLOW ?? 0),
+        );
+        await handle.close();
+      },
+      catch: (cause) =>
+        (cause as NodeJS.ErrnoException).code === "EEXIST"
+          ? new WorkspaceEntryExistsError({
+              workspaceRoot: input.cwd,
+              relativePath: input.relativePath,
+              resolvedPath: target.realTargetPath,
+            })
+          : operationError(
+              input,
+              target.realTargetPath,
+              input.kind === "directory" ? "make-directory" : "write-file",
+            )(cause),
+    });
+    yield* workspaceEntries.refresh(input.cwd);
+    return { relativePath: target.relativePath };
+  });
+
+  const renameEntry: WorkspaceFileSystem["Service"]["renameEntry"] = Effect.fn(
+    "WorkspaceFileSystem.renameEntry",
+  )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
+    const from = yield* resolveExistingEntry({ cwd: input.cwd, relativePath: input.fromPath });
+    const toInput = { cwd: input.cwd, relativePath: input.toPath };
+    const to = yield* resolveWriteTarget(toInput);
+    const existing = yield* lstatOrNull(to.realTargetPath);
+    // A case-only rename on a case-insensitive disk finds the source itself at the destination.
+    const sameEntry =
+      existing !== null &&
+      (yield* lstatOrNull(from.entryPath)) !== null &&
+      to.realTargetPath.toLowerCase() === from.entryPath.toLowerCase();
+    if (existing !== null && !sameEntry) {
+      return yield* new WorkspaceEntryExistsError({
+        workspaceRoot: input.cwd,
+        relativePath: input.toPath,
+        resolvedPath: to.realTargetPath,
+      });
+    }
+    if (
+      isInsideRealRoot(from.entryPath, to.realTargetPath) &&
+      to.realTargetPath !== from.entryPath
+    ) {
+      // A folder cannot move inside itself.
+      return yield* new WorkspaceRootEntryError({
+        workspaceRoot: input.cwd,
+        relativePath: input.toPath,
+      });
+    }
+    yield* Effect.tryPromise({
+      try: () => NodeFSP.mkdir(path.dirname(to.realTargetPath), { recursive: true }),
+      catch: operationError(toInput, path.dirname(to.realTargetPath), "make-directory"),
+    });
+    yield* Effect.tryPromise({
+      try: () => NodeFSP.rename(from.entryPath, to.realTargetPath),
+      catch: operationError(toInput, from.entryPath, "rename"),
+    });
+    yield* workspaceEntries.refresh(input.cwd);
+    return { relativePath: to.relativePath };
+  });
+
+  const deleteEntries: WorkspaceFileSystem["Service"]["deleteEntries"] = Effect.fn(
+    "WorkspaceFileSystem.deleteEntries",
+  )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
+    // Every path is checked before any is removed, so a bad one leaves the rest untouched.
+    const targets = yield* Effect.forEach(input.paths, (relativePath) =>
+      resolveExistingEntry({ cwd: input.cwd, relativePath }).pipe(
+        Effect.map((target) => ({ relativePath, target })),
+      ),
+    );
+    if (input.mode === "trash" && !isTrashAvailable(hostPlatform)) {
+      return yield* new WorkspaceTrashUnavailableError({
+        workspaceRoot: input.cwd,
+        relativePath: input.paths[0] ?? "",
+      });
+    }
+    const deleted: string[] = [];
+    for (const { relativePath, target } of targets) {
+      // A folder deleted earlier in this request may already have taken this entry with it.
+      if ((yield* lstatOrNull(target.entryPath)) === null) continue;
+      const entryInput = { cwd: input.cwd, relativePath };
+      yield* Effect.tryPromise({
+        try: () =>
+          input.mode === "trash"
+            ? moveToTrash(target.entryPath, hostPlatform)
+            : NodeFSP.rm(target.entryPath, { recursive: true }),
+        catch: operationError(
+          entryInput,
+          target.entryPath,
+          input.mode === "trash" ? "trash" : "remove",
+        ),
+      });
+      deleted.push(target.relativePath);
+    }
+    yield* workspaceEntries.refresh(input.cwd);
+    return { deleted, mode: input.mode };
   });
 
   const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
@@ -651,7 +920,14 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath };
   });
 
-  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });
+  return WorkspaceFileSystem.of({
+    getMetadata,
+    readFile,
+    writeFile,
+    createEntry,
+    renameEntry,
+    deleteEntries,
+  });
 });
 
 export const layer = Layer.effect(WorkspaceFileSystem, make);

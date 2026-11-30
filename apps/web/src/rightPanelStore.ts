@@ -244,6 +244,8 @@ interface RightPanelStoreState {
   revealSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfaces: (ref: ScopedThreadRef, surfaceIds: readonly string[]) => void;
+  /** Points open file tabs at a renamed file or folder (its files included). */
+  renameFileSurfaces: (ref: ScopedThreadRef, fromPath: string, toPath: string) => void;
   closeOtherSurfaces: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfacesToRight: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeAllSurfaces: (ref: ScopedThreadRef) => void;
@@ -1199,6 +1201,35 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           }),
         );
       },
+      renameFileSurfaces: (ref, fromPath, toPath) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const renamed = (path: string) =>
+              path === fromPath
+                ? toPath
+                : path.startsWith(`${fromPath}/`)
+                  ? `${toPath}${path.slice(fromPath.length)}`
+                  : null;
+            const ids = new Map<string, string>();
+            const surfaces = current.surfaces.map((surface) => {
+              if (surface.kind !== "file" || surface.attachment !== undefined) return surface;
+              const relativePath = renamed(surface.relativePath);
+              if (relativePath === null) return surface;
+              const next = fileSurface(relativePath, surface.revealLine, surface.revealRequestId);
+              ids.set(surface.id, next.id);
+              return next;
+            });
+            if (ids.size === 0) return current;
+            return {
+              ...current,
+              surfaces,
+              activeSurfaceId:
+                current.activeSurfaceId === null
+                  ? null
+                  : (ids.get(current.activeSurfaceId) ?? current.activeSurfaceId),
+            };
+          }),
+        ),
       closeOtherSurfaces: (ref, surfaceId) =>
         set((state) =>
           closeAction(state, scopedThreadKey(ref), (current) => {

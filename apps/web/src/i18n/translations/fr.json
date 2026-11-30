@@ -13319,5 +13319,22 @@
   "9352accc4a266db4": "Pull requests",
   "0623476df5302d11": "Chargement des tickets",
   "0715b54e416f7f14": "Aucun ticket",
-  "ffdb91f33881fca0": "Tickets"
+  "ffdb91f33881fca0": "Tickets",
+  "1c8f64c8542eca37": "Nouveau fichier…",
+  "f6bd0a9027ae2e40": "Nouveau dossier…",
+  "686327092eaea273": "Renommer…",
+  "d961f868c49531a7": "Supprimer",
+  "cb47b5907e24179f": "Nouveau fichier",
+  "117072c3108e16ff": "Nouveau dossier",
+  "4530ce3527c51027": "Nom du dossier",
+  "6bff24bb2454ff2b": "Dans {folder}",
+  "060bd5c5db42a9a6": "Impossible de créer le fichier",
+  "fc9b97a44751ebb2": "Impossible de créer le dossier",
+  "b9a54317b8da9024": "Impossible de renommer {name}",
+  "6da2854343c12a77": "Placer « {name} » dans la corbeille ?",
+  "6038552667ff5957": "Placer {count} éléments dans la corbeille ?",
+  "a5386736a1b465c2": "Supprimer définitivement « {name} » ?",
+  "89cbaad1dfacd1df": "Supprimer définitivement {count} éléments ?",
+  "6209d5bb328c210a": "Ce serveur n'a pas de corbeille : cette action est irréversible.",
+  "383f51e285747dbb": "Échec de la suppression"
 }

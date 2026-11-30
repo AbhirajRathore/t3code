@@ -60,6 +60,10 @@ export function IdeWorkbench(props: {
   readonly browserAvailable: boolean;
   readonly pullRequestsAvailable: boolean;
   readonly issuesAvailable: boolean;
+  /** The server can create, rename, and delete workspace entries. */
+  readonly workspaceEntryChanges: boolean;
+  /** Deletes go to the server machine's trash. */
+  readonly workspaceTrash: boolean;
   readonly diffAvailable: boolean;
   readonly terminalAvailable: boolean;
   readonly terminal: ReactNode;
@@ -191,6 +195,14 @@ export function IdeWorkbench(props: {
             <FileBrowserPanel
               answersPanelFind={props.selectedPath === null}
               cwd={props.cwd}
+              {...(props.workspaceEntryChanges
+                ? {
+                    entryActions: {
+                      threadRef: props.threadRef,
+                      trashAvailable: props.workspaceTrash,
+                    },
+                  }
+                : {})}
               environmentId={props.environmentId}
               onOpenFile={props.onOpenFile}
               projectName={props.projectName}

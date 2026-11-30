@@ -13319,5 +13319,22 @@
   "9352accc4a266db4": "Pull requests",
   "0623476df5302d11": "Carregando issues",
   "0715b54e416f7f14": "Nenhuma issue",
-  "ffdb91f33881fca0": "Issues"
+  "ffdb91f33881fca0": "Issues",
+  "1c8f64c8542eca37": "Novo arquivo…",
+  "f6bd0a9027ae2e40": "Nova pasta…",
+  "686327092eaea273": "Renomear…",
+  "d961f868c49531a7": "Excluir",
+  "cb47b5907e24179f": "Novo arquivo",
+  "117072c3108e16ff": "Nova pasta",
+  "4530ce3527c51027": "Nome da pasta",
+  "6bff24bb2454ff2b": "Em {folder}",
+  "060bd5c5db42a9a6": "Não foi possível criar o arquivo",
+  "fc9b97a44751ebb2": "Não foi possível criar a pasta",
+  "b9a54317b8da9024": "Não foi possível renomear {name}",
+  "6da2854343c12a77": "Mover \"{name}\" para a lixeira?",
+  "6038552667ff5957": "Mover {count} itens para a lixeira?",
+  "a5386736a1b465c2": "Excluir \"{name}\" permanentemente?",
+  "89cbaad1dfacd1df": "Excluir {count} itens permanentemente?",
+  "6209d5bb328c210a": "Este servidor não tem lixeira, então não é possível desfazer.",
+  "383f51e285747dbb": "Não foi possível excluir"
 }
