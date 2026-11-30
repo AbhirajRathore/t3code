@@ -8,7 +8,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { useLocation, useRouter, useRouterState, type AnyRouter } from "@tanstack/react-router";
+import { useLocation, useRouter, type AnyRouter } from "@tanstack/react-router";
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -44,8 +44,7 @@ import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
-import { resolveThreadRouteTarget } from "../threadRoutes";
-import { ideLayoutHidesThreadSidebar, useWorkspaceLayoutMode } from "../workspaceLayoutMode";
+import { ideLayoutHidesThreadSidebar, useThreadListDocked } from "../workspaceLayoutMode";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import {
@@ -434,20 +433,8 @@ export function AppSidebarLayout({
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const [workspaceLayoutMode] = useWorkspaceLayoutMode();
-  const threadRoute = useRouterState({
-    select: (state) =>
-      resolveThreadRouteTarget(
-        (state.matches.at(-1)?.params ?? {}) as Partial<
-          Record<"environmentId" | "threadId" | "draftId", string | undefined>
-        >,
-      ) !== null,
-  });
-  const hideThreadSidebar = ideLayoutHidesThreadSidebar({
-    mode: workspaceLayoutMode,
-    pathname,
-    threadRoute,
-  });
+  const threadListDocked = useThreadListDocked();
+  const hideThreadSidebar = ideLayoutHidesThreadSidebar({ threadListDocked, pathname });
   const panelAnimationsSuppressed = usePanelNavigationSuppression(pathname);
   const routePanelAnimationsActive = panelAnimationsActive && !panelAnimationsSuppressed;
   const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);

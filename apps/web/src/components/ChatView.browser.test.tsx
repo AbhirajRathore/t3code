@@ -1533,6 +1533,8 @@ it("puts files on the left and the composer on the right in IDE layout", async (
       expect(dock!.querySelector("[data-chat-provider-model-picker-label]")).toBeTruthy();
       expect(dock!.querySelector("[data-ide-server]")).toBeTruthy();
       expect(dock!.querySelector("[data-ide-thread-list]")).toBeTruthy();
+      // The dock holds the thread list, so the left sidebar steps aside.
+      expect(document.querySelector("[data-app-sidebar]")).toBeNull();
     });
 
     await page.getByRole("button", { name: "Maximize panel", exact: true }).click();
@@ -1557,6 +1559,9 @@ it("puts files on the left and the composer on the right in IDE layout", async (
     await vi.waitFor(() => {
       expect(document.querySelector("[data-workspace-layout=chat]")).toBeTruthy();
       expect(document.querySelector("[data-ide-workbench]")).toBeNull();
+      // Narrow windows render no dock, so the left sidebar must come back with the threads.
+      expect(document.querySelector("[data-ide-agent-dock]")).toBeNull();
+      expect(document.querySelector("[data-app-sidebar]")).toBeTruthy();
     });
   } finally {
     writeLocalStorageValue(

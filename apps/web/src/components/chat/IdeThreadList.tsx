@@ -4,10 +4,13 @@ import { useState } from "react";
 import ThreadSidebar from "../Sidebar";
 import type { SidebarRouteReveal } from "../sidebar/routeReveal";
 import { Sidebar, useSidebarVisibility } from "../ui/sidebar";
+import { useDockThreadList } from "../../workspaceLayoutMode";
 
 /** Thread list for the agent dock. The sidebar shortcut still collapses it. */
 export function IdeThreadList() {
   const gt = useGT();
+  // Registers even while collapsed: the list still lives here, so the left sidebar stays away.
+  useDockThreadList();
   const visible = useSidebarVisibility();
   const [routeReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
