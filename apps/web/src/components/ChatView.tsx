@@ -4406,6 +4406,8 @@ export default function ChatView(props: ChatViewProps) {
           onOpenFile={openFileSurfaceStable}
           onToggleTerminal={toggleTerminalVisibilityStable}
           projectName={activeProject?.title ?? null}
+          {...(activeProject?.id ? { projectId: activeProject.id } : {})}
+          threadId={activeThread.id}
           selectedPath={selectedEditorPath}
           onStatusHost={onIdeStatusHost}
           terminal={terminalDrawers}

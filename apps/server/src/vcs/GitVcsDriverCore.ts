@@ -107,6 +107,7 @@ const REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES = 1024 * 1024;
 // Git's ident clean step (convert.c ident_to_git): `$Id:` up to the next `$` on the same line.
 const GIT_IDENT_KEYWORD = /\$Id:[^$\n]*\$/g;
 const REVIEW_BRANCH_COMMIT_LIMIT = 100;
+const REVIEW_HISTORY_COMMIT_LIMIT = 40;
 const REVIEW_BRANCH_SUBJECT_LIMIT = 300;
 const truncateReviewSubject = (subject: string) =>
   subject.slice(
@@ -5384,11 +5385,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
       return yield* reviewCommitError(cwd, "Could not resolve the current branch commit.");
     }
-    const { mergeBase } = yield* resolveReviewMergeBase(
-      cwd,
-      repository.currentBranch,
-      input.baseRef,
-    );
+    const history = input.scope === "history";
+    const { mergeBase } = history
+      ? { mergeBase: null }
+      : yield* resolveReviewMergeBase(cwd, repository.currentBranch, input.baseRef);
+    const limit = history ? REVIEW_HISTORY_COMMIT_LIMIT : REVIEW_BRANCH_COMMIT_LIMIT;
     const result = yield* executeGit(
       "GitVcsDriver.getReviewBranchCommits",
       cwd,
@@ -5397,9 +5398,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "-z",
         "--no-notes",
         "--no-show-signature",
-        "--format=%H%x00%s%x00%cI",
-        `--max-count=${REVIEW_BRANCH_COMMIT_LIMIT + 1}`,
-        `${mergeBase}..HEAD`,
+        ...(history ? (["--decorate=short"] as const) : []),
+        history ? "--format=%H%x00%P%x00%D%x00%s%x00%cI" : "--format=%H%x00%s%x00%cI",
+        `--max-count=${limit + 1}`,
+        history ? "HEAD" : `${mergeBase}..HEAD`,
       ],
       {
         maxOutputBytes: REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES,
@@ -5411,15 +5413,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     const fields = result.stdout.split("\0");
     const completeFieldCount = fields.length - 1;
-    const commits: Array<{ sha: string; subject: string; committedAt: string }> = [];
+    const stride = history ? 5 : 3;
+    const commits: Array<{
+      sha: string;
+      subject: string;
+      committedAt: string;
+      parents?: Array<string>;
+      decorations?: Array<string>;
+    }> = [];
     for (
       let index = 0;
-      index + 2 < completeFieldCount && commits.length <= REVIEW_BRANCH_COMMIT_LIMIT;
-      index += 3
+      index + stride - 1 < completeFieldCount && commits.length <= limit;
+      index += stride
     ) {
       const sha = fields[index];
-      const subject = fields[index + 1];
-      const committedAt = fields[index + 2];
+      const subject = history ? fields[index + 3] : fields[index + 1];
+      const committedAt = history ? fields[index + 4] : fields[index + 2];
       if (
         !sha ||
         subject === undefined ||
@@ -5428,14 +5437,31 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ) {
         return yield* reviewCommitError(cwd, "Could not read branch commit metadata.");
       }
-      commits.push({ sha, subject: truncateReviewSubject(subject), committedAt });
+      const parents = history
+        ? (fields[index + 1] ?? "")
+            .split(" ")
+            .filter((parent) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(parent))
+        : undefined;
+      const decorations = history
+        ? (fields[index + 2] ?? "")
+            .split(",")
+            .map((decoration) => decoration.trim())
+            .filter((decoration) => decoration.length > 0)
+        : undefined;
+      commits.push({
+        sha,
+        subject: truncateReviewSubject(subject),
+        committedAt,
+        ...(parents ? { parents } : {}),
+        ...(decorations ? { decorations } : {}),
+      });
     }
     if (result.stdoutTruncated && commits.length === 0) {
       return yield* reviewCommitError(cwd, "Branch commit metadata exceeds the response limit.");
     }
     return {
-      commits: commits.slice(0, REVIEW_BRANCH_COMMIT_LIMIT),
-      truncated: result.stdoutTruncated || commits.length > REVIEW_BRANCH_COMMIT_LIMIT,
+      commits: commits.slice(0, limit),
+      truncated: result.stdoutTruncated || commits.length > limit,
     };
   });
 

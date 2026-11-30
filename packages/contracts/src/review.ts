@@ -44,6 +44,8 @@ export type ReviewDiffPreviewInput = typeof ReviewDiffPreviewInput.Type;
 export const ReviewBranchCommitsInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   baseRef: Schema.optional(GitRefName),
+  // "history" is the checked-out branch's recent commits. Absent means commits ahead of the base.
+  scope: Schema.optional(Schema.Literals(["branch", "history"])),
 });
 export type ReviewBranchCommitsInput = typeof ReviewBranchCommitsInput.Type;
 
@@ -53,6 +55,8 @@ export const ReviewBranchCommitsResult = Schema.Struct({
       sha: Schema.String,
       subject: Schema.String,
       committedAt: Schema.String,
+      parents: Schema.optional(Schema.Array(Schema.String)),
+      decorations: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
   truncated: Schema.Boolean,

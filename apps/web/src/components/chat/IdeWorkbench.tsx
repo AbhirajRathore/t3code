@@ -1,19 +1,22 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { FileDiff, Files, Globe2, TerminalSquare } from "lucide-react";
+import { FileDiff, Files, GitBranch, Globe2, TerminalSquare } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { isElectron } from "~/env";
 import { isMacPlatform } from "~/lib/utils";
 import FileBrowserPanel from "../files/FileBrowserPanel";
 import { Button } from "../ui/button";
+import { IdeSourceControl } from "./IdeSourceControl";
 
-export type IdeActivity = "files" | "diff" | "terminal" | "browser";
+export type IdeActivity = "files" | "changes" | "diff" | "terminal" | "browser";
 
 export function IdeWorkbench(props: {
   readonly environmentId: EnvironmentId | null;
   readonly cwd: string | null;
   readonly projectName: string | null;
+  readonly projectId?: ProjectId;
+  readonly threadId: ThreadId | null;
   readonly selectedPath: string | null;
   readonly workspaceMutationId: string | null;
   readonly onOpenFile: (relativePath: string) => void;
@@ -32,6 +35,11 @@ export function IdeWorkbench(props: {
   // macOS traffic lights sit on top of the left edge. Drop the rail and file search below them.
   const windowChrome = isElectron && isMacPlatform(navigator.platform);
   const showTree = activity === "files" && props.cwd !== null && props.projectName !== null;
+  const showChanges =
+    activity === "changes" &&
+    props.cwd !== null &&
+    props.environmentId !== null &&
+    props.threadId !== null;
   const activities = [
     {
       id: "files" as const,
@@ -39,6 +47,13 @@ export function IdeWorkbench(props: {
       label: gt("Files"),
       available: props.cwd !== null,
       onClick: () => setActivity("files"),
+    },
+    {
+      id: "changes" as const,
+      icon: GitBranch,
+      label: gt("Changes"),
+      available: props.cwd !== null,
+      onClick: () => setActivity("changes"),
     },
     {
       id: "diff" as const,
@@ -119,6 +134,23 @@ export function IdeWorkbench(props: {
               selectedPath={props.selectedPath}
               selectedPathRevealId={0}
               workspaceMutationId={props.workspaceMutationId}
+            />
+          </div>
+        ) : null}
+        {showChanges &&
+        props.environmentId !== null &&
+        props.cwd !== null &&
+        props.threadId !== null ? (
+          <div className="flex w-80 shrink-0 flex-col border-r border-border" data-ide-changes="">
+            {windowChrome ? (
+              <div aria-hidden className="h-(--workspace-topbar-height) shrink-0" />
+            ) : null}
+            <IdeSourceControl
+              cwd={props.cwd}
+              environmentId={props.environmentId}
+              onOpenFile={props.onOpenFile}
+              {...(props.projectId ? { projectId: props.projectId } : {})}
+              threadId={props.threadId}
             />
           </div>
         ) : null}

@@ -3772,6 +3772,32 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect(
+      "lists recent history on the current branch, including commits already on the base",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* git(cwd, ["commit", "--allow-empty", "-m", "second on the base"]);
+
+          const result = yield* driver.getReviewBranchCommits({ cwd, scope: "history" });
+          assert.strictEqual(result.truncated, false);
+          assert.deepStrictEqual(
+            result.commits.map((commit) => commit.subject),
+            ["second on the base", "initial commit"],
+          );
+          assert.ok(
+            result.commits[0]?.decorations?.some((decoration) =>
+              decoration.includes(initialBranch),
+            ),
+          );
+          const parent = result.commits[1]?.sha;
+          assert.ok(parent);
+          assert.deepStrictEqual(result.commits[0]?.parents, [parent]);
+        }),
+    );
+
     it.effect("keeps selected commit subjects equal to the branch list", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
