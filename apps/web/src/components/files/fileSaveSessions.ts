@@ -129,6 +129,11 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       const session = sessions.get(fileSaveKey(target));
       if (session && session.leases > 0) session.coordinator.change(contents);
     },
+    /** Writes a held file's newest draft now instead of after the debounce. */
+    flush(target: FileSaveTarget): void {
+      const session = sessions.get(fileSaveKey(target));
+      if (session && session.leases > 0) session.coordinator.flush();
+    },
   };
 }
 
@@ -175,4 +180,9 @@ export function useFileSaveSession(
 
 export function changeFileSaveSession(target: FileSaveTarget, contents: string): void {
   fileSaveSessions.change(target, contents);
+}
+
+/** Saves now: what Mod+S does in the editor, which otherwise saves after a short pause. */
+export function flushFileSaveSession(target: FileSaveTarget): void {
+  fileSaveSessions.flush(target);
 }

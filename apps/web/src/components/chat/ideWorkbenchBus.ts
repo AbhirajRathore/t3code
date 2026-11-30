@@ -3,7 +3,10 @@ import type { IdeSideActivity } from "./ideWorkbenchActivity";
 /** Requests that shortcuts and the command palette send to the mounted IDE workbench. */
 export type IdeWorkbenchAction =
   | { readonly type: "show"; readonly activity: IdeSideActivity }
-  | { readonly type: "focus-search" };
+  | { readonly type: "focus-search" }
+  | { readonly type: "focus-commit" }
+  | { readonly type: "git-pull" }
+  | { readonly type: "git-push" };
 
 const EVENT_NAME = "t3code:ide-workbench-action";
 

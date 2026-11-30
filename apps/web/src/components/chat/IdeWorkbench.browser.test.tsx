@@ -286,3 +286,29 @@ it("pulls and pushes from the Source Control header and opens a commit from the 
   );
   expect(actions).toEqual([]);
 });
+
+it("drives the workbench from the command palette", async () => {
+  using _status = answerVcsStatus({ files: [], aheadCount: 1, behindCount: 0 });
+  const actions: GitRunStackedActionInput[] = [];
+  using _action = answerRpc(WS_METHODS.gitRunStackedAction, (input: GitRunStackedActionInput) => {
+    actions.push(input);
+    return Stream.never;
+  });
+  await using _workbench = await renderIdeWorkbench("thread-ide-palette");
+
+  const runPaletteCommand = async (title: string) => {
+    await userEvent.keyboard("{Meta>}k{/Meta}");
+    const input = page.getByRole("combobox").first();
+    await input.fill(title);
+    await page.getByRole("option", { name: title }).click();
+  };
+
+  await runPaletteCommand("View: Show Source Control");
+  await vi.waitFor(() => expect(document.querySelector("[data-ide-changes]")).toBeTruthy());
+
+  await runPaletteCommand("Git: Push");
+  await vi.waitFor(() => expect(actions).toEqual([expect.objectContaining({ action: "push" })]));
+
+  await runPaletteCommand("Git: Commit");
+  await expect.element(page.getByRole("textbox", { name: "Commit message" })).toHaveFocus();
+});

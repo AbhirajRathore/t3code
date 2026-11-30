@@ -18,7 +18,7 @@ import FileBrowserPanel from "../files/FileBrowserPanel";
 import { Button } from "../ui/button";
 import { IdeSearchPanel } from "./IdeSearchPanel";
 import { IdeSidePanel } from "./IdeSidePanel";
-import { IdeSourceControl } from "./IdeSourceControl";
+import { IdeSourceControl, useIdeGitSync } from "./IdeSourceControl";
 import { type IdeSideActivity, nextIdeActivity, useIdeActivity } from "./ideWorkbenchActivity";
 import { type IdeWorkbenchAction, subscribeIdeWorkbenchAction } from "./ideWorkbenchBus";
 
@@ -69,8 +69,15 @@ export function IdeWorkbench(props: {
   const windowChrome = isElectron && isMacPlatform(navigator.platform);
   const hasWorkspace = props.environmentId !== null && props.cwd !== null;
 
-  // Bumped by each "focus search" request so the search box takes focus even when already open.
+  // Bumped by each focus request so the box takes focus even when its side bar is already open.
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  const [commitFocusRequest, setCommitFocusRequest] = useState(0);
+  const gitSync = useIdeGitSync({
+    environmentId: props.environmentId,
+    cwd: props.cwd,
+    threadId: props.threadId,
+    ...(props.projectId ? { projectId: props.projectId } : {}),
+  });
 
   const handleAction = useStableCallback((action: IdeWorkbenchAction) => {
     switch (action.type) {
@@ -80,6 +87,16 @@ export function IdeWorkbench(props: {
       case "focus-search":
         setActivity("search");
         setSearchFocusRequest((current) => current + 1);
+        return;
+      case "focus-commit":
+        setActivity("scm");
+        setCommitFocusRequest((current) => current + 1);
+        return;
+      case "git-pull":
+        void gitSync.pull();
+        return;
+      case "git-push":
+        void gitSync.push();
         return;
     }
   });
@@ -170,6 +187,7 @@ export function IdeWorkbench(props: {
         return props.threadId === null ? null : (
           <IdeSidePanel dataAttribute="data-ide-changes" windowChrome={windowChrome}>
             <IdeSourceControl
+              commitFocusRequest={commitFocusRequest}
               cwd={props.cwd}
               environmentId={props.environmentId}
               onOpenFile={props.onOpenFile}

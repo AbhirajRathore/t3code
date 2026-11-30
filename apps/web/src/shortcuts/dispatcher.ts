@@ -49,8 +49,15 @@ function readFocusContext(event: KeyboardEvent): Partial<ShortcutMatchContext> {
     terminalFocus: isTerminalFocused(),
     previewFocus: isPreviewFocused(),
     editableFocus: isEditableFocused(event.target),
+    fileEditorFocus: isFileEditorTarget(event.target),
     modelPickerOpen: isModelPickerOpen(),
   };
+}
+
+// The editor's text lives in a shadow root, so a key event reaches window retargeted to its
+// host, which still sits inside the surface.
+function isFileEditorTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-file-editor]") !== null;
 }
 
 function isInsideConfirmation(target: EventTarget | null): boolean {

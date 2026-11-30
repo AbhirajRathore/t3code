@@ -29,6 +29,8 @@ export function IdeSourceControl(props: {
   readonly threadId: ThreadId;
   readonly threadRef: ScopedThreadRef | null;
   readonly projectId?: ProjectId;
+  /** Changes each time the palette asks for the commit message box, so it takes focus. */
+  readonly commitFocusRequest: number;
   readonly onOpenFile: (relativePath: string) => void;
 }) {
   const gt = useGT();
@@ -51,7 +53,13 @@ export function IdeSourceControl(props: {
     }),
   );
   const commit = useGitStackedAction(scope);
-  const pull = useVcsPullAction(scope);
+  const sync = useIdeGitSync({
+    environmentId: props.environmentId,
+    cwd: props.cwd,
+    threadId: props.threadId,
+    ...(props.projectId ? { projectId: props.projectId } : {}),
+    onSynced: history.refresh,
+  });
   const files = status.data?.workingTree.files ?? [];
   const selectedFiles = files.filter((file) => !excludedFiles.has(file.path));
   const allSelected = selectedFiles.length === files.length;
@@ -65,7 +73,7 @@ export function IdeSourceControl(props: {
   const hasUpstream = status.data?.hasUpstream ?? false;
   const aheadCount = status.data?.aheadCount ?? 0;
   const behindCount = status.data?.behindCount ?? 0;
-  const syncBusy = pull.isPending || commit.isPending;
+  const syncBusy = sync.isPending || commit.isPending;
 
   const submit = async () => {
     const commitMessage = message.trim();
@@ -89,42 +97,6 @@ export function IdeSourceControl(props: {
       return;
     }
     setCommitError(gt("Commit failed"));
-  };
-
-  const reportFailure = (
-    title: string,
-    result: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
-  ) => {
-    if (isAtomCommandInterrupted(result)) return;
-    toastManager.add({
-      type: "error",
-      title,
-      description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
-    });
-  };
-
-  const runPull = async () => {
-    const result = await pull.run();
-    if (result._tag === "Failure") {
-      reportFailure(gt("Pull failed"), result);
-      return;
-    }
-    history.refresh();
-  };
-
-  const runPush = async () => {
-    const result = await commit.run({
-      actionId: randomUUID(),
-      action: "push",
-      threadId: props.threadId,
-      ...(props.projectId ? { projectId: props.projectId } : {}),
-    });
-    if (result._tag === "Failure") {
-      reportFailure(gt("Push failed"), result);
-      return;
-    }
-    history.refresh();
   };
 
   const showWorkingTreeDiff = (path: string) => {
@@ -152,8 +124,8 @@ export function IdeSourceControl(props: {
           <Button
             aria-label={gt("Pull")}
             data-ide-pull=""
-            disabled={!pull.isAllowed || syncBusy || !hasUpstream}
-            onClick={() => void runPull()}
+            disabled={!sync.isAllowed || syncBusy || !hasUpstream}
+            onClick={() => void sync.pull()}
             size="xs"
             variant="ghost"
           >
@@ -164,8 +136,8 @@ export function IdeSourceControl(props: {
             aria-label={gt("Push")}
             data-ide-push=""
             // Without an upstream the first push publishes the branch.
-            disabled={!commit.isAllowed || syncBusy || (hasUpstream && aheadCount === 0)}
-            onClick={() => void runPush()}
+            disabled={!sync.isAllowed || syncBusy || (hasUpstream && aheadCount === 0)}
+            onClick={() => void sync.push()}
             size="xs"
             variant="ghost"
           >
@@ -181,6 +153,8 @@ export function IdeSourceControl(props: {
           }}
         >
           <Textarea
+            key={props.commitFocusRequest}
+            ref={props.commitFocusRequest > 0 ? focusElement : undefined}
             aria-label={gt("Commit message")}
             placeholder={gt("Message")}
             rows={2}
@@ -305,6 +279,70 @@ export function IdeSourceControl(props: {
       </section>
     </div>
   );
+}
+
+const focusElement = (element: HTMLElement | null) => {
+  element?.focus();
+};
+
+/**
+ * Pull and push for the workbench: the Source Control header and the command palette share it.
+ * Failures show as toasts; a cancelled run shows nothing.
+ */
+export function useIdeGitSync(input: {
+  readonly environmentId: EnvironmentId | null;
+  readonly cwd: string | null;
+  readonly threadId: ThreadId | null;
+  readonly projectId?: ProjectId;
+  readonly onSynced?: () => void;
+}) {
+  const gt = useGT();
+  const scope = { environmentId: input.environmentId, cwd: input.cwd };
+  const pullAction = useVcsPullAction(scope);
+  const stackedAction = useGitStackedAction(scope);
+
+  const reportFailure = (
+    title: string,
+    result: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
+  ) => {
+    if (isAtomCommandInterrupted(result)) return;
+    toastManager.add({
+      type: "error",
+      title,
+      description:
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+    });
+  };
+
+  const pull = async () => {
+    const result = await pullAction.run();
+    if (result._tag === "Failure") {
+      reportFailure(gt("Pull failed"), result);
+      return;
+    }
+    input.onSynced?.();
+  };
+
+  const push = async () => {
+    const result = await stackedAction.run({
+      actionId: randomUUID(),
+      action: "push",
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+    });
+    if (result._tag === "Failure") {
+      reportFailure(gt("Push failed"), result);
+      return;
+    }
+    input.onSynced?.();
+  };
+
+  return {
+    isAllowed: pullAction.isAllowed && stackedAction.isAllowed,
+    isPending: pullAction.isPending || stackedAction.isPending,
+    pull,
+    push,
+  };
 }
 
 function graphBadge(decorations: ReadonlyArray<string> | undefined): string | null {

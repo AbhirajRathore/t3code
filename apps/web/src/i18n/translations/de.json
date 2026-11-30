@@ -13304,5 +13304,12 @@
   "7f525fe4af6616b3": "Push fehlgeschlagen",
   "fd0b66778fa161a9": "Push",
   "c81d0652aa652acb": "{selected} von {total} Dateien",
-  "5c3d6f25a1662336": "{path} öffnen"
+  "5c3d6f25a1662336": "{path} öffnen",
+  "25becfd2c79a15e2": "Ansicht: Explorer anzeigen",
+  "6b09da80239e9ae9": "Ansicht: Suche anzeigen",
+  "80c2aeb725302033": "Ansicht: Quellcodeverwaltung anzeigen",
+  "de2a2ce686189091": "Git: Commit",
+  "7af7c460e89f630e": "Git: Pull",
+  "1d18099a141153fe": "Git: Push",
+  "3424a3fa3ca585d3": "Datei: Speichern"
 }

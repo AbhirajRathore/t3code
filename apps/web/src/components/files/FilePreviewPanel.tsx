@@ -72,6 +72,7 @@ import { useRemoteOpenState } from "~/remoteOpen";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { registerCommands } from "~/shortcuts/dispatcher";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import { resolveDiffThemeName } from "~/lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
@@ -140,7 +141,11 @@ import {
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
-import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
+import {
+  changeFileSaveSession,
+  flushFileSaveSession,
+  useFileSaveSession,
+} from "./fileSaveSessions";
 import { revisionedQuery } from "~/state/revisionedQuery";
 import {
   getOptimisticProjectFileQueryData,
@@ -955,6 +960,25 @@ function EditableFileSurface({
   const selectionFrameRef = useRef<number | null>(null);
   const saveTarget = { environmentId, cwd, relativePath };
   useFileSaveSession(saveTarget, onPendingChange);
+  const saveNow = useStableCallback((event: KeyboardEvent) => {
+    // Claim the key so neither the browser's save dialog nor the composer's stash sees it.
+    event.preventDefault();
+    event.stopPropagation();
+    flushFileSaveSession(saveTarget);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this editor's save shortcut with the command registry while it is mounted
+  useEffect(
+    () =>
+      registerCommands(
+        { "file.save": saveNow },
+        {
+          capture: true,
+          when: (event) =>
+            event.target instanceof Node && surfaceRef.current?.contains(event.target) === true,
+        },
+      ),
+    [saveNow],
+  );
   // Retain file identity for echoed editor changes; only external changes replace the editor's draft.
   const [externalFile, setExternalFile] = useState(() =>
     editableFileContents(environmentId, cwd, relativePath, contents),
@@ -1129,7 +1153,7 @@ function EditableFileSurface({
 
   return (
     <EditProvider createEditor={createFileEditor}>
-      <div ref={surfaceRef} className="flex min-h-0 flex-1">
+      <div ref={surfaceRef} className="flex min-h-0 flex-1" data-file-editor="">
         <Virtualizer
           className="file-preview-virtualizer min-h-0 flex-1 overflow-auto"
           config={{

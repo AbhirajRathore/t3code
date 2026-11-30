@@ -48,6 +48,8 @@ export interface ShortcutMatchContext {
   isWeb: boolean;
   isDesktop: boolean;
   editableFocus?: boolean;
+  /** Focus is inside a file editor surface (`[data-file-editor]`). */
+  fileEditorFocus?: boolean;
   [key: string]: boolean;
 }
 
