@@ -2,7 +2,7 @@ import { type ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contr
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
-import { getDisplayModelName, providerListLabel } from "./providerIconUtils";
+import { getDisplayModelName, providerInstanceLabel } from "./providerIconUtils";
 import { ComboboxItem } from "../ui/combobox";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
@@ -37,13 +37,11 @@ export const ModelListRow = memo(function ModelListRow(props: {
     name: props.name,
     subProvider: props.subProvider,
   };
-  const provider = providerListLabel(props.driverKind, props.providerDisplayName);
+  const provider = providerInstanceLabel(
+    { driverKind: props.driverKind, displayName: props.providerDisplayName },
+    props.showInstanceBadge,
+  );
   const modelName = getDisplayModelName(model);
-  const instanceMark =
-    props.showInstanceBadge &&
-    props.providerDisplayName.trim().toLocaleLowerCase() !== provider.toLocaleLowerCase()
-      ? props.providerDisplayName
-      : null;
 
   const row = (
     <ComboboxItem
@@ -59,10 +57,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
       )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {provider}
-          {instanceMark ? <span className="text-muted-foreground/70"> {instanceMark}</span> : null}
-        </span>
+        <span className="shrink-0 text-xs text-muted-foreground">{provider}</span>
         <div
           className="min-w-0 truncate text-sm font-normal leading-snug"
           // Names the row in full on hover only when it is cut off.

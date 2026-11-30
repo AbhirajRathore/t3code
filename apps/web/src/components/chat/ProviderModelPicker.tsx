@@ -29,8 +29,9 @@ import {
   getDisplayModelName,
   getTriggerDisplayModelName,
   modelLabelWithProvider,
+  providerInstanceLabel,
 } from "./providerIconUtils";
-import { type ProviderInstanceEntry } from "../../providerInstances";
+import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
 import { takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -177,7 +178,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       ? undefined
       : selectedInstanceOptions[0]);
   const namedModel = (modelLabel: string, entry: ProviderInstanceEntry | null | undefined) =>
-    modelLabelWithProvider(modelLabel, entry?.driverKind, entry?.displayName);
+    entry
+      ? modelLabelWithProvider(
+          modelLabel,
+          providerInstanceLabel(entry, shouldShowInstanceBadge(entry, props.instanceEntries)),
+        )
+      : modelLabel;
   const triggerTitle = selectedModel
     ? namedModel(getTriggerDisplayModelName(selectedModel, activeEntry?.driverKind), activeEntry)
     : props.model === ANTIGRAVITY_DEFAULT_MODEL

@@ -16,7 +16,7 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
-it("names each provider and model when adding a model from another ACP agent", async () => {
+it("names each ACP agent and model when adding a model from another agent", async () => {
   const entries = deriveProviderInstanceEntries(
     ["First", "Second"].map((name) => ({
       instanceId: ProviderInstanceId.make(name.toLowerCase()),
@@ -59,8 +59,9 @@ it("names each provider and model when adding a model from another ACP agent", a
   const pickerImages = () =>
     screen.container.querySelectorAll("[data-chat-provider-model-picker] img");
   await vi.waitFor(() => expect(pickerImages()).toHaveLength(0));
-  await screen.getByRole("button", { name: "ACP Registry First model", exact: true }).click();
-  await page.getByRole("button", { name: "ACP Registry", exact: true }).nth(1).click();
+  await screen.getByRole("button", { name: "First agent First model", exact: true }).click();
+  // Every ACP agent shares one driver, so the rail names each agent, not "ACP Registry".
+  await page.getByRole("button", { name: "Second agent", exact: true }).click();
   await userEvent.keyboard("{Shift>}");
   try {
     await page.getByRole("option", { name: /Second model/ }).click();
@@ -72,10 +73,51 @@ it("names each provider and model when adding a model from another ACP agent", a
   await expect
     .element(
       screen.getByRole("button", {
-        name: "ACP Registry First model, ACP Registry Second model",
+        name: "First agent First model, Second agent Second model",
       }),
     )
     .toBeVisible();
+});
+
+it("tells two accounts of one provider apart in the rail and on the trigger", async () => {
+  const entries = deriveProviderInstanceEntries(
+    [
+      { instanceId: "codex", displayName: "Codex" },
+      { instanceId: "codex_work", displayName: "Work" },
+    ].map(({ instanceId, displayName }) => ({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make("codex"),
+      displayName,
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+    })),
+  );
+  const work = entries.find((entry) => entry.instanceId === "codex_work")!;
+  const options = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={work.instanceId}
+      model="gpt-5.4"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      onInstanceModelChange={() => {}}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Codex Work GPT-5.4", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Codex", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Codex Work", exact: true })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
 });
 
 it("keeps a docked picker open after a pick and hands focus to that model's effort", async () => {
