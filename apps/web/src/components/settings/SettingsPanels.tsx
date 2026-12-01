@@ -40,6 +40,7 @@ import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../..
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
+import { WebPushSettingsRow } from "./WebPushSettingsRow";
 import {
   canCheckForUpdate,
   getDesktopUpdateActionError,
@@ -860,6 +861,7 @@ export function GeneralSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection id="notifications" title={gt("Notifications")}>
         <NotificationSettings />
+        <WebPushSettingsRow />
         <SettingsRow
           {...setting("in-app-notifications")}
           description={

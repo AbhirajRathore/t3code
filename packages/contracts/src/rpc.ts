@@ -516,6 +516,14 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  WebPushConfig,
+  WebPushError,
+  WebPushRegisterInput,
+  WebPushSendTestInput,
+  WebPushSendTestResult,
+  WebPushUnregisterInput,
+} from "./webPush.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -708,6 +716,11 @@ export const WS_METHODS = {
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
+
+  webPushGetConfig: "webPush.getConfig",
+  webPushRegister: "webPush.register",
+  webPushUnregister: "webPush.unregister",
+  webPushSendTest: "webPush.sendTest",
 
   pullRequestsList: "pullRequests.list",
   pullRequestsListStats: "pullRequests.listStats",
@@ -1319,6 +1332,30 @@ const WsCloudInstallRelayClientRpc = Rpc.make(WS_METHODS.cloudInstallRelayClient
 const WsServerReportClientActivityRpc = Rpc.make(WS_METHODS.serverReportClientActivity, {
   payload: ClientActivityReportInput,
   error: EnvironmentAuthorizationError,
+});
+
+const WebPushRpcError = Schema.Union([WebPushError, EnvironmentAuthorizationError]);
+
+const WsWebPushGetConfigRpc = Rpc.make(WS_METHODS.webPushGetConfig, {
+  payload: Schema.Struct({}),
+  success: WebPushConfig,
+  error: WebPushRpcError,
+});
+
+const WsWebPushRegisterRpc = Rpc.make(WS_METHODS.webPushRegister, {
+  payload: WebPushRegisterInput,
+  error: WebPushRpcError,
+});
+
+const WsWebPushUnregisterRpc = Rpc.make(WS_METHODS.webPushUnregister, {
+  payload: WebPushUnregisterInput,
+  error: WebPushRpcError,
+});
+
+const WsWebPushSendTestRpc = Rpc.make(WS_METHODS.webPushSendTest, {
+  payload: WebPushSendTestInput,
+  success: WebPushSendTestResult,
+  error: WebPushRpcError,
 });
 
 const PullRequestRpcError = Schema.Union([
@@ -2750,6 +2787,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,
+  WsWebPushGetConfigRpc,
+  WsWebPushRegisterRpc,
+  WsWebPushUnregisterRpc,
+  WsWebPushSendTestRpc,
   WsPullRequestsListRpc,
   WsPullRequestsListStatsRpc,
   WsPullRequestsFilterOptionsRpc,

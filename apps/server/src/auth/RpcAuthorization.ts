@@ -149,6 +149,11 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.scheduledTasksGetWebhookDelivery]: AuthOrchestrationOperateScope,
   [WS_METHODS.cloudGetRelayClientStatus]: AuthRelayReadScope,
   [WS_METHODS.cloudInstallRelayClient]: AuthRelayWriteScope,
+  // Pushes carry thread titles, which this scope already reads.
+  [WS_METHODS.webPushGetConfig]: AuthOrchestrationReadScope,
+  [WS_METHODS.webPushRegister]: AuthOrchestrationReadScope,
+  [WS_METHODS.webPushUnregister]: AuthOrchestrationReadScope,
+  [WS_METHODS.webPushSendTest]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsList]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsListStats]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsFilterOptions]: AuthOrchestrationReadScope,
