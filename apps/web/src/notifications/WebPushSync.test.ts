@@ -77,6 +77,7 @@ vi.mock(
 
 import { webPushEnvironment } from "../state/webPush";
 import { bufferServiceWorkerMessages } from "./earlyServiceWorkerMessages";
+import { subscribeHandedOverAlerts } from "./pushAlertHandoff";
 import { startWebPushSync } from "./WebPushSync";
 
 const ONE = EnvironmentId.make("one");
@@ -295,6 +296,30 @@ describe("startWebPushSync", () => {
     expect(client.sync).toHaveBeenCalledTimes(attempts + 1);
   });
 
+  it("starts another round when the server key arrives while the last attempt waits", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    client.sync.mockResolvedValue(OFFLINE);
+    start();
+    serve(ONE, "key-a");
+    await vi.runAllTimersAsync();
+    const attempts = client.sync.mock.calls.length;
+
+    // Same budget again, but a reconnect lands during the wait before the last attempt.
+    client.sync.mockClear();
+    serve(ONE, "key-a");
+    await settle();
+    for (let n = 2; n < attempts; n += 1) await vi.advanceTimersToNextTimerAsync();
+    expect(client.sync).toHaveBeenCalledTimes(attempts - 1);
+    serve(ONE, "key-a");
+    await settle();
+    expect(client.sync).toHaveBeenCalledTimes(attempts - 1);
+    await vi.advanceTimersToNextTimerAsync();
+    expect(client.sync).toHaveBeenCalledTimes(attempts);
+    await vi.advanceTimersToNextTimerAsync();
+    expect(client.sync).toHaveBeenCalledTimes(attempts + 1);
+  });
+
   it("runs one renewal at a time and then renews the newest key", async () => {
     vi.useFakeTimers();
     const running = Promise.withResolvers<WebPushSyncResult>();
@@ -394,6 +419,39 @@ describe("startWebPushSync", () => {
     tap({ type: "t3code:open-path", path: "/one/thread-3" });
     expect(router.navigate).toHaveBeenCalledTimes(2);
     expect(router.navigate).toHaveBeenLastCalledWith({ href: "/one/thread-3" });
+  });
+
+  it("passes on alerts the push worker left to this page, including ones from before it started", () => {
+    const alerts: Array<unknown> = [];
+    const unsubscribe = subscribeHandedOverAlerts((alert) => alerts.push(alert));
+    const alert = (threadId: string) => ({
+      type: "t3code:push-alert",
+      outcome: "completed",
+      path: `/one/${threadId}`,
+      body: "Fix the login flow",
+    });
+    const handedOver = (threadId: string) => ({
+      outcome: "completed",
+      environmentId: ONE,
+      threadId,
+      body: "Fix the login flow",
+    });
+    try {
+      bufferServiceWorkerMessages();
+      tap(alert("thread-0"));
+      start();
+      tap(alert("thread-1"));
+      tap({ ...alert("thread-2"), outcome: "test" });
+      tap({ ...alert("thread-3"), type: "something-else" });
+      expect(alerts).toEqual([handedOver("thread-0"), handedOver("thread-1")]);
+      expect(router.navigate).not.toHaveBeenCalled();
+
+      stop();
+      tap(alert("thread-4"));
+      expect(alerts).toHaveLength(2);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("does nothing on a page that cannot run a service worker", () => {

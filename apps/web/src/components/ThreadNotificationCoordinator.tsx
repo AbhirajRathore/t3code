@@ -22,6 +22,8 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { subscribeHandedOverAlerts } from "../notifications/pushAlertHandoff";
+import type { HandedOverAlert } from "../notifications/webPush.logic";
 import { isWebPushDeliveringHere } from "../notifications/webPushClient";
 import { environmentSummaries } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -38,9 +40,12 @@ import {
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
+  createPushHandoffLedger,
   createThreadNotificationGate,
   isAlertPushed,
   isSnoozedForNotification,
+  PAGE_ALERT_FOR_OUTCOME,
+  pushedAlertOutcome,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -60,11 +65,21 @@ interface WatchedEnvironment {
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
+  readonly handoffs: ReturnType<typeof createPushHandoffLedger<ThreadId>>;
+}
+
+interface ThreadAlert {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+  readonly kind: ThreadNotificationKind;
+  readonly status: SidebarThreadStatus;
 }
 
 /**
  * Turns thread status transitions in every connected environment into sounds, in-app toasts,
- * and desktop notifications, and keeps the dock badge in step with the unread ones.
+ * and desktop notifications, and keeps the dock badge in step with the unread ones. Pushed alerts
+ * the push worker hands to this focused window show by the same rules.
  */
 export function startThreadNotifications(
   registry: AtomRegistry.AtomRegistry,
@@ -133,20 +148,18 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
-  const present = (
-    environmentId: EnvironmentId,
-    state: NotificationState,
-    kind: ThreadNotificationKind,
-  ) => {
-    const { thread, status } = state;
-    if (
-      registry
-        .get(environmentThreadShells.hiddenThreadKeysAtom)
-        .has(threadKey({ environmentId, threadId: thread.id }))
-    )
-      return;
+  const isHidden = (environmentId: EnvironmentId, threadId: ThreadId) =>
+    registry
+      .get(environmentThreadShells.hiddenThreadKeysAtom)
+      .has(threadKey({ environmentId, threadId }));
+
+  /**
+   * Shows an alert by the page's rules. True when the page dealt with it: it showed one, or the
+   * window was in front, where the thread being viewed or in-app alerts being off show none.
+   */
+  const showAlert = (alert: ThreadAlert, leaveToPush: boolean): boolean => {
+    const { environmentId, threadId, kind, status } = alert;
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
-    const active = activeThread();
     const title =
       kind === "completion"
         ? m(msg("Thread completed"))
@@ -159,23 +172,20 @@ export function startThreadNotifications(
               : status === "request"
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
-    if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
-      );
-    }
-    if (
-      inAppNotificationsEnabled &&
-      document.visibilityState === "visible" &&
-      document.hasFocus() &&
-      (active.environmentId !== environmentId || active.threadId !== thread.id)
-    ) {
-      const toastKey = threadKey({ environmentId, threadId: thread.id });
+    if (document.visibilityState === "visible" && document.hasFocus()) {
+      const active = activeThread();
+      if (
+        !inAppNotificationsEnabled ||
+        (active.environmentId === environmentId && active.threadId === threadId)
+      ) {
+        return true;
+      }
+      const toastKey = threadKey({ environmentId, threadId });
       const toastId: ToastId = toastManager.add({
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: alert.threadTitle,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -197,46 +207,82 @@ export function startThreadNotifications(
             toastManager.close(toastId);
             void router.navigate({
               to: "/$environmentId/$threadId",
-              params: { environmentId, threadId: thread.id },
+              params: { environmentId, threadId },
             });
           },
         },
       });
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
-      return;
+      return true;
     }
     if (
+      leaveToPush ||
       !hasDesktopNotifications(mode) ||
-      (document.visibilityState === "visible" && document.hasFocus()) ||
       typeof Notification === "undefined" ||
-      Notification.permission !== "granted" ||
-      // The primary server already pushes this alert to this browser.
-      (environmentId === registry.get(primaryEnvironmentIdAtom) &&
-        isWebPushDeliveringHere() &&
-        isAlertPushed(kind, status, thread))
+      Notification.permission !== "granted"
     )
-      return;
+      return false;
     try {
       const notification = new Notification(title, {
-        body: thread.title,
-        tag: threadNotificationTag(environmentId, thread.id),
+        body: alert.threadTitle,
+        tag: threadNotificationTag(environmentId, threadId),
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
       });
-      trackNotification(environmentId, thread.id, notification);
+      trackNotification(environmentId, threadId, notification);
       notification.addEventListener("click", () => {
         notification.close();
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
         void router.navigate({
           to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: thread.id },
+          params: { environmentId, threadId },
         });
       });
+      return true;
     } catch {
       // Some browsers expose Notification but reject desktop presentation.
+      return false;
     }
+  };
+
+  const present = (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
+    state: NotificationState,
+    kind: ThreadNotificationKind,
+  ) => {
+    const { thread, status } = state;
+    if (isHidden(environmentId, thread.id)) return;
+    if (hasNotificationSound(getClientSettings().notificationMode)) {
+      void playNotificationSound(kind, () =>
+        hasNotificationSound(getClientSettings().notificationMode),
+      );
+    }
+    const alert = { environmentId, threadId: thread.id, threadTitle: thread.title, kind, status };
+    // The primary server already pushes this alert to this browser.
+    const leaveToPush =
+      environmentId === registry.get(primaryEnvironmentIdAtom) &&
+      isWebPushDeliveringHere() &&
+      isAlertPushed(kind, status, thread);
+    entry.handoffs.page(thread.id, pushedAlertOutcome(kind, status), () =>
+      showAlert(alert, leaveToPush),
+    );
+  };
+
+  // The push worker hands a pushed alert to a focused window instead of showing it, seconds after
+  // the page may have left it to push, so the page applies its rules as they stand now.
+  const presentHandedOver = ({ environmentId, threadId, outcome, body }: HandedOverAlert) => {
+    const entry = watched.get(environmentId);
+    if (entry === undefined || isHidden(environmentId, threadId)) return;
+    const threadTitle = entry.previous.get(threadId)?.thread.title ?? body ?? "";
+    entry.handoffs.pushed(threadId, outcome, () =>
+      showAlert(
+        { environmentId, threadId, threadTitle, ...PAGE_ALERT_FOR_OUTCOME[outcome] },
+        false,
+      ),
+    );
   };
 
   const observeThreads = (
@@ -309,7 +355,9 @@ export function startThreadNotifications(
     }
     entry.reconnecting = false;
     entry.previous = next;
-    entry.gate.retain(new Set(next.keys()));
+    const threadIds = new Set(next.keys());
+    entry.gate.retain(threadIds);
+    entry.handoffs.retain(threadIds);
     const now = Date.now();
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
@@ -317,6 +365,8 @@ export function startThreadNotifications(
         quiet: state.raw.latestRunStopRequested === true,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
+      // A held wake completion reaches the page only when its grace ends.
+      if (!entry.gate.holds(state.thread.id)) entry.handoffs.caughtUp(state.thread.id);
     }
   };
 
@@ -327,8 +377,9 @@ export function startThreadNotifications(
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (state) present(environmentId, entry, state, kind);
       }),
+      handoffs: createPushHandoffLedger<ThreadId>(),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
     const unsubscribeShell = registry.subscribe(
@@ -363,6 +414,7 @@ export function startThreadNotifications(
       unsubscribeRequests();
       unsubscribeDelegated();
       entry.gate.clear();
+      entry.handoffs.clear();
     };
     return entry;
   };
@@ -447,6 +499,7 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
+  const unsubscribeHandedOver = subscribeHandedOverAlerts(presentHandedOver);
   onSettings();
 
   return () => {
@@ -454,6 +507,7 @@ export function startThreadNotifications(
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
+    unsubscribeHandedOver();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
     stopModeListeners();

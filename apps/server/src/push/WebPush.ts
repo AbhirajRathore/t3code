@@ -282,6 +282,7 @@ export const make = Effect.gen(function* () {
   const notify = Effect.fn("WebPush.notify")(function* (notification: WebPushNotification) {
     // Read first: a failed read leaves the key unstored, so a later event retries.
     const hidden = yield* isHiddenByTag(notification.threadId);
+    const subscriptions = hidden ? [] : yield* repository.listAll();
     // Stored before sending, so a restart mid-delivery never repeats the notification. A hidden
     // thread's outcome is spent too, as in the app, so unhiding it does not alert it late.
     yield* repository.setThreadNotificationKey({
@@ -293,14 +294,13 @@ export const make = Effect.gen(function* () {
       yield* serverEnvironment.getEnvironmentId,
       notification.threadId,
     );
-    // Taken before the hidden check, so a hidden outcome also stops older alerts for the thread.
+    // The tag is taken only once the devices are read: an alert that fails before it can go out
+    // must not stop older ones. A hidden outcome is never sent, yet it still stops them.
     const sequence = ++alertSequence;
     latestAlertByTag.set(target.tag, sequence);
     const settle = Effect.sync(() => {
       if (latestAlertByTag.get(target.tag) === sequence) latestAlertByTag.delete(target.tag);
     });
-    if (hidden) return yield* settle;
-    const subscriptions = yield* repository.listAll();
     if (subscriptions.length === 0) return yield* settle;
     yield* Effect.forEach(
       subscriptions,

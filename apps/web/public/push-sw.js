@@ -2,6 +2,10 @@
 const DEFAULT_TITLE = "T3 Code";
 const ICON_URL = "/icon-192x192.png";
 const OPEN_PATH_MESSAGE = "t3code:open-path";
+const PUSH_ALERT_MESSAGE = "t3code:push-alert";
+// Thread alerts the page can show itself; it has none for the settings test.
+const PAGE_ALERT_OUTCOMES = new Set(["completed", "failed", "approval", "input"]);
+const THREAD_PATH = /^\/[^/?#]+\/[^/?#]+$/;
 
 // WebKit revokes the subscription after a few pushes that show nothing, so it always shows one.
 // Chromium waives that rule while a tab of this origin is visible and desktop Firefox while one is
@@ -70,13 +74,30 @@ self.addEventListener("push", (event) => {
     // Chrome otherwise replaces an earlier alert for the same thread without alerting again.
     options.renotify = true;
   }
-  // Settings sends its test from a focused window and has no in-page alert for it.
-  event.waitUntil(notify(title, options, t3.outcome !== "test"));
+  const pageAlert =
+    PAGE_ALERT_OUTCOMES.has(t3.outcome) && THREAD_PATH.test(options.data.path)
+      ? {
+          type: PUSH_ALERT_MESSAGE,
+          outcome: t3.outcome,
+          path: options.data.path,
+          body: options.body,
+        }
+      : null;
+  event.waitUntil(notify(title, options, pageAlert));
 });
 
-// A focused app window alerts in the page, as it does without push, so a system alert repeats it.
-async function notify(title, options, mayDefer) {
-  if (mayDefer && MAY_SKIP_WHEN_FOCUSED && (await hasFocusedAppWindow())) return;
+// A focused app window alerts in the page, as it does without push, so a system alert would repeat
+// it. The page applies its rules now, not when it saw the change: it may have been in the background
+// then and left the alert to this push, which can come seconds later.
+async function notify(title, options, pageAlert) {
+  if (pageAlert !== null && MAY_SKIP_WHEN_FOCUSED) {
+    const client = await focusedAppWindow();
+    if (client !== null && post(client, pageAlert)) {
+      // An older alert for the thread, such as an approval since given, would otherwise stay up.
+      if (options.tag !== undefined) await closeNotifications(options.tag);
+      return;
+    }
+  }
   try {
     await self.registration.showNotification(title, options);
   } catch {
@@ -84,14 +105,34 @@ async function notify(title, options, mayDefer) {
   }
 }
 
-async function hasFocusedAppWindow() {
+async function focusedAppWindow() {
   try {
     const windows = await appWindows();
-    return windows.some(
-      (client) => client.focused === true && client.visibilityState === "visible",
+    return (
+      windows.find((client) => client.focused === true && client.visibilityState === "visible") ??
+      null
     );
   } catch {
+    return null;
+  }
+}
+
+function post(client, message) {
+  try {
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Client.postMessage takes a transfer list, not a target origin
+    client.postMessage(message);
+    return true;
+  } catch {
     return false;
+  }
+}
+
+async function closeNotifications(tag) {
+  try {
+    const shown = await self.registration.getNotifications({ tag });
+    for (const notification of shown) notification.close();
+  } catch {
+    // The page has the alert; an older one left up must not fail the push.
   }
 }
 
@@ -121,8 +162,7 @@ async function openPath(path) {
   } catch {
     // Focus can be refused; the open window still navigates.
   }
-  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Client.postMessage takes a transfer list, not a target origin
-  client.postMessage({ type: OPEN_PATH_MESSAGE, path });
+  post(client, { type: OPEN_PATH_MESSAGE, path });
 }
 
 self.addEventListener("notificationclick", (event) => {

@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  createPushHandoffLedger,
   createThreadNotificationGate,
   isSnoozedForNotification,
+  PAGE_ALERT_FOR_OUTCOME,
+  pushedAlertOutcome,
   RELEASED_COMPLETION_GRACE_MS,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -242,5 +245,101 @@ describe("isSnoozedForNotification", () => {
     ],
   ])("a completion %s is suppressed: %s", (_name, shell, completedAt, now, expected) => {
     expect(isSnoozedForNotification(shell, completedAt, now)).toBe(expected);
+  });
+});
+
+describe("pushedAlertOutcome", () => {
+  it.each([
+    ["completion", "ready", "completed"],
+    ["input", "failed", "failed"],
+    // A usage limit is pushed as a failure.
+    ["input", "limited", "failed"],
+    ["input", "approval", "approval"],
+    ["input", "input", "input"],
+    ["input", "request", null],
+  ] as const)("a %s alert while %s is pushed as %s", (kind, status, outcome) => {
+    expect(pushedAlertOutcome(kind, status)).toBe(outcome);
+  });
+
+  it("maps every pushed outcome back to the page's alert for it", () => {
+    for (const [outcome, { kind, status }] of Object.entries(PAGE_ALERT_FOR_OUTCOME)) {
+      expect(pushedAlertOutcome(kind, status)).toBe(outcome);
+    }
+  });
+});
+
+describe("createPushHandoffLedger", () => {
+  function harness() {
+    const ledger = createPushHandoffLedger<string>();
+    const shown: Array<string> = [];
+    return {
+      ledger,
+      shown,
+      /** The page's alert; `dealt` is whether it showed one or the window was in front. */
+      page: (outcome: Parameters<typeof ledger.page>[1], dealt = true) =>
+        ledger.page("thread", outcome, () => {
+          shown.push(`page:${outcome}`);
+          return dealt;
+        }),
+      pushed: (outcome: Parameters<typeof ledger.pushed>[1]) =>
+        ledger.pushed("thread", outcome, () => shown.push(`push:${outcome}`)),
+    };
+  }
+
+  it("shows an alert the page left to push when the worker hands it over, once", () => {
+    const { page, pushed, shown } = harness();
+    page("completed", false);
+    pushed("completed");
+    pushed("completed");
+    expect(shown).toEqual(["page:completed", "push:completed"]);
+  });
+
+  it("does not repeat an alert the page already dealt with", () => {
+    const { page, pushed, shown } = harness();
+    page("approval");
+    pushed("approval");
+    // A newer alert for the thread still shows.
+    pushed("completed");
+    expect(shown).toEqual(["page:approval", "push:completed"]);
+  });
+
+  it("shows the next alert of the same kind the page leaves to push", () => {
+    const { page, pushed, shown } = harness();
+    page("completed");
+    pushed("completed");
+    page("completed", false);
+    pushed("completed");
+    expect(shown).toEqual(["page:completed", "page:completed", "push:completed"]);
+  });
+
+  it("does not repeat a handed-over alert the page sees afterwards", () => {
+    const { ledger, page, pushed, shown } = harness();
+    pushed("input");
+    page("input");
+    expect(shown).toEqual(["push:input"]);
+
+    // Once the page saw the thread change, the next alert of the same kind is new.
+    pushed("approval");
+    ledger.caughtUp("thread");
+    page("approval");
+    expect(shown).toEqual(["push:input", "push:approval", "page:approval"]);
+  });
+
+  it("leaves alerts push never sends alone", () => {
+    const { page, pushed, shown } = harness();
+    page("failed", false);
+    page(null);
+    pushed("failed");
+    expect(shown).toEqual(["page:failed", "page:null", "push:failed"]);
+  });
+
+  it("forgets threads that left the snapshot or when cleared", () => {
+    const { ledger, page, pushed, shown } = harness();
+    page("completed");
+    ledger.retain(new Set(["other"]));
+    pushed("completed");
+    ledger.clear();
+    page("completed");
+    expect(shown).toEqual(["page:completed", "push:completed", "page:completed"]);
   });
 });

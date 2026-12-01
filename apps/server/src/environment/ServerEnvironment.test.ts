@@ -26,8 +26,12 @@ import * as ServerConfig from "../config.ts";
 import * as WebPushVapidKeys from "../push/WebPushVapidKeys.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
+// As the running server wires it.
+// The server's own wiring, so these tests guard its single key load.
+const layerServer = ServerEnvironment.layerServer;
+
 const layerServerEnvironment = (baseDir: string) =>
-  ServerEnvironment.layer.pipe(
+  layerServer.pipe(
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
   );
@@ -103,7 +107,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           return yield* environment.getDescriptor;
         }).pipe(
           Effect.provide(
-            ServerEnvironment.layer.pipe(
+            layerServer.pipe(
               Layer.provide(layerEmptySecretStore),
               Layer.provide(ServerConfig.layer({ ...config, mode })),
             ),
@@ -144,7 +148,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           return yield* environment.getDescriptor;
         }).pipe(
           Effect.provide(
-            ServerEnvironment.layer.pipe(
+            layerServer.pipe(
               Layer.provide(layerEmptySecretStore),
               Layer.provide(
                 ServerConfig.layer({
@@ -367,7 +371,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       ]).pipe(
         Effect.provide(
           // WebPush.layer builds from this same memoized result.
-          Layer.mergeAll(ServerEnvironment.layer, WebPushVapidKeys.layerResult).pipe(
+          Layer.mergeAll(layerServer, WebPushVapidKeys.layerResult).pipe(
             Layer.provide(layerFlakySecretStore),
             Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
             // A developer's own T3CODE_WEB_PUSH_* keys would skip the store read.
@@ -382,6 +386,42 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
     }),
   );
 
+  it.effect("creates the Web Push key pair when the server first starts", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-server-environment-web-push-create-test-",
+      });
+      const created: string[] = [];
+      const layerRecordingSecretStore = Layer.succeed(
+        ServerSecretStore.ServerSecretStore,
+        ServerSecretStore.ServerSecretStore.of({
+          get: () => Effect.succeedNone,
+          set: () => Effect.void,
+          create: (name) => Effect.sync(() => void created.push(name)),
+          getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
+          remove: () => Effect.void,
+        }),
+      );
+
+      const descriptor = yield* Effect.flatMap(
+        ServerEnvironment.ServerEnvironment,
+        (environment) => environment.getDescriptor,
+      ).pipe(
+        Effect.provide(
+          layerServer.pipe(
+            Layer.provide(layerRecordingSecretStore),
+            Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+            Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+          ),
+        ),
+      );
+
+      expect(descriptor.capabilities.webPush).toBe(true);
+      expect(created).toEqual(["web-push-vapid-p256-key-pair"]);
+    }),
+  );
+
   it.effect("reports agent activity publishing from the current secret state", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -389,7 +429,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         prefix: "t3-server-environment-publish-test-",
       });
       const layerTest = Layer.mergeAll(
-        ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+        layerServer.pipe(Layer.provide(ServerSecretStore.layer)),
         ServerSecretStore.layer,
       ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)));
 
@@ -461,7 +501,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         return yield* probe;
       }).pipe(
         Effect.provide(
-          ServerEnvironment.layer.pipe(
+          layerServer.pipe(
             Layer.provide(layerStallableSecretStore),
             Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
           ),

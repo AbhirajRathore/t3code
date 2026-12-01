@@ -15,7 +15,8 @@ import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { serverEnvironment } from "../state/server";
 import { webPushEnvironment } from "../state/webPush";
 import { takeEarlyServiceWorkerMessages } from "./earlyServiceWorkerMessages";
-import { parseOpenPathMessage } from "./webPush.logic";
+import { handOverAlert } from "./pushAlertHandoff";
+import { parseOpenPathMessage, parsePushAlertMessage } from "./webPush.logic";
 import {
   isWebPushActiveOnThisDevice,
   registerPushServiceWorker,
@@ -110,7 +111,7 @@ function keepSubscriptionRenewed(registry: AtomRegistry.AtomRegistry): () => voi
   const synced = new Set<string>();
   let target: WebPushSyncTarget | null = null;
   let running = false;
-  // The current target emitted again while a renewal ran, as on a server reconnect.
+  // The current target emitted again, as on a server reconnect, during this attempt or its wait.
   let reemitted = false;
   let stopped = false;
   let retries = 0;
@@ -128,17 +129,17 @@ function keepSubscriptionRenewed(registry: AtomRegistry.AtomRegistry): () => voi
     const key = targetKey(current);
     if (synced.has(key)) return;
     running = true;
-    reemitted = false;
     const renewed = await syncTarget(registry, current);
     running = false;
     if (renewed) {
       synced.add(key);
     } else if (target !== null && targetKey(target) === key) {
-      // A reconnect during the last attempt starts another round, as one after it would.
+      // A reconnect during the last attempt or its wait starts another round, as one after it would.
       if (reemitted && retries >= RENEWAL_RETRY_DELAYS_MS.length) retries = 0;
       const delay = RENEWAL_RETRY_DELAYS_MS[retries];
       if (delay === undefined || stopped) return;
       retries += 1;
+      reemitted = false;
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         void run();
@@ -156,10 +157,13 @@ function keepSubscriptionRenewed(registry: AtomRegistry.AtomRegistry): () => voi
       retries = 0;
     }
     target = next;
-    if (running) reemitted = true;
     // A running renewal moves on to the new target when it ends; a pending retry keeps its turn.
-    if (running || retryTimer !== undefined) return;
+    if (running || retryTimer !== undefined) {
+      reemitted = true;
+      return;
+    }
     retries = 0;
+    reemitted = false;
     void run();
   };
 
@@ -171,25 +175,32 @@ function keepSubscriptionRenewed(registry: AtomRegistry.AtomRegistry): () => voi
   };
 }
 
+function receivePushAlert(data: unknown): void {
+  const alert = parsePushAlertMessage(data);
+  if (alert !== null) handOverAlert(alert);
+}
+
 /**
  * Keeps this page's Web Push working: registers the push worker, opens the thread of a tapped
- * notification, and renews the subscription with the primary server once per server key,
- * retrying a renewal that failed.
+ * notification, passes on alerts the worker left to this focused page, and renews the
+ * subscription with the primary server once per server key, retrying a renewal that failed.
  */
 export function startWebPushSync(
   registry: AtomRegistry.AtomRegistry,
   router: Pick<AnyRouter, "navigate">,
 ): () => void {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return () => {};
-  const openTappedThread = (event: MessageEvent) => {
+  const onWorkerMessage = (event: MessageEvent) => {
     const path = parseOpenPathMessage(event.data);
     if (path !== null) void router.navigate({ href: path });
+    else receivePushAlert(event.data);
   };
-  navigator.serviceWorker.addEventListener("message", openTappedThread);
-  // A tap that launched the app can post before this listener existed; the last one wins.
-  const launchPath = takeEarlyServiceWorkerMessages()
-    .map(parseOpenPathMessage)
-    .findLast((path) => path !== null);
+  navigator.serviceWorker.addEventListener("message", onWorkerMessage);
+  // A tap that launched the app can post before this listener existed; the last one wins. The
+  // thread notifications start first, so they hear alerts posted while the app loaded.
+  const earlyMessages = takeEarlyServiceWorkerMessages();
+  for (const data of earlyMessages) receivePushAlert(data);
+  const launchPath = earlyMessages.map(parseOpenPathMessage).findLast((path) => path !== null);
   if (launchPath != null) void router.navigate({ href: launchPath });
   void registerPushServiceWorker();
 
@@ -197,7 +208,7 @@ export function startWebPushSync(
   const stopSync = isWebPushActiveOnThisDevice() ? keepSubscriptionRenewed(registry) : () => {};
 
   return () => {
-    navigator.serviceWorker.removeEventListener("message", openTappedThread);
+    navigator.serviceWorker.removeEventListener("message", onWorkerMessage);
     stopSync();
   };
 }

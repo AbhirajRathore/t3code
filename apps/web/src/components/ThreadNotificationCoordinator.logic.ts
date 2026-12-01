@@ -2,6 +2,7 @@ import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+import type { WebPushOutcome } from "@t3tools/contracts";
 
 import type { SidebarThreadStatus } from "./Sidebar.logic";
 
@@ -59,6 +60,86 @@ export function isAlertPushed(
     default:
       return false;
   }
+}
+
+/** The outcome a push for this alert carries, or null when push never sends one like it. */
+export function pushedAlertOutcome(
+  kind: ThreadNotificationKind,
+  status: SidebarThreadStatus,
+): WebPushOutcome | null {
+  if (kind === "completion") return "completed";
+  switch (status) {
+    case "failed":
+    case "limited":
+      return "failed";
+    case "approval":
+      return "approval";
+    case "input":
+      return "input";
+    default:
+      return null;
+  }
+}
+
+/** The page's own alert for a pushed outcome. */
+export const PAGE_ALERT_FOR_OUTCOME = {
+  completed: { kind: "completion", status: "ready" },
+  failed: { kind: "input", status: "failed" },
+  approval: { kind: "input", status: "approval" },
+  input: { kind: "input", status: "input" },
+} as const satisfies Record<
+  WebPushOutcome,
+  { readonly kind: ThreadNotificationKind; readonly status: SidebarThreadStatus }
+>;
+
+/**
+ * The push worker hands a pushed alert to a focused window instead of showing it, before or after
+ * the page saw the same change. Remembers each thread's latest alert so neither shows it twice.
+ */
+export function createPushHandoffLedger<Key>() {
+  // `pushedFirst`: the worker handed it over before the page saw the thread change.
+  const latest = new Map<
+    Key,
+    { readonly outcome: WebPushOutcome; readonly pushedFirst: boolean }
+  >();
+  return {
+    /**
+     * The page's own alert. `show` presents it and says whether the page dealt with it, rather
+     * than leaving it to push; a null outcome is never pushed.
+     */
+    page(key: Key, outcome: WebPushOutcome | null, show: () => boolean): void {
+      if (outcome === null) {
+        show();
+        return;
+      }
+      const entry = latest.get(key);
+      if (entry?.pushedFirst && entry.outcome === outcome) {
+        latest.set(key, { outcome, pushedFirst: false });
+        return;
+      }
+      // An alert left to push must show when the worker hands it over.
+      if (show()) latest.set(key, { outcome, pushedFirst: false });
+      else latest.delete(key);
+    },
+    /** An alert the worker handed over, unless the page already dealt with the same one. */
+    pushed(key: Key, outcome: WebPushOutcome, show: () => void): void {
+      if (latest.get(key)?.outcome === outcome) return;
+      latest.set(key, { outcome, pushedFirst: true });
+      show();
+    },
+    /** The page saw the thread change, so a handed-over alert is no longer ahead of it. */
+    caughtUp(key: Key): void {
+      const entry = latest.get(key);
+      if (entry?.pushedFirst) latest.set(key, { outcome: entry.outcome, pushedFirst: false });
+    },
+    /** Forgets threads that left the snapshot. */
+    retain(keys: ReadonlySet<Key>): void {
+      for (const key of latest.keys()) if (!keys.has(key)) latest.delete(key);
+    },
+    clear(): void {
+      latest.clear();
+    },
+  };
 }
 
 export function createThreadNotificationGate<Key>(
@@ -135,6 +216,10 @@ export function createThreadNotificationGate<Key>(
       }
       handled.set(key, at);
       notify(key, "completion");
+    },
+    /** A wake completion is waiting out its grace, so the page has not dealt with it yet. */
+    holds(key: Key): boolean {
+      return releases.has(key);
     },
     /** Stops grace timers while the snapshot is stale; the next observation restarts or drops them. */
     pause(): void {
