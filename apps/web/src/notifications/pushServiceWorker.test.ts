@@ -3,9 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeVM from "node:vm";
 
+import { WebPushOutcome } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { parseOpenPathMessage } from "./webPush.logic";
+import { parseOpenPathMessage, parsePushAlertMessage } from "./webPush.logic";
 
 const ORIGIN = "https://box.tail.ts.net";
 const THREAD_PATH = "/env-1/thread-1";
@@ -58,6 +59,8 @@ function loadServiceWorker(
     readonly windows?: ReadonlyArray<WindowClient>;
     readonly matchAll?: () => Promise<ReadonlyArray<WindowClient>>;
     readonly rejectFirstNotification?: boolean;
+    readonly shown?: ReadonlyArray<{ readonly tag: string }>;
+    readonly getNotifications?: () => Promise<never>;
     readonly navigator?:
       | { readonly userAgent: string; readonly userAgentData?: object }
       | undefined;
@@ -70,6 +73,12 @@ function loadServiceWorker(
     rejectNext = false;
     throw new TypeError("Invalid notification options.");
   });
+  const shown = (options.shown ?? []).map(({ tag }) => ({ tag, close: vi.fn() }));
+  const getNotifications = vi.fn(async (filter: { readonly tag: string }) =>
+    options.getNotifications
+      ? options.getNotifications()
+      : shown.filter((notification) => notification.tag === filter.tag),
+  );
   const self = {
     location: { origin: ORIGIN },
     navigator: options.navigator,
@@ -84,7 +93,7 @@ function loadServiceWorker(
       ),
       openWindow: vi.fn(async (_url: string) => null),
     },
-    registration: { showNotification },
+    registration: { showNotification, getNotifications },
   };
   runServiceWorker(self);
 
@@ -107,7 +116,7 @@ function loadServiceWorker(
     return { notification, done: dispatch("notificationclick", { notification }) };
   }
 
-  return { self, listeners, showNotification, dispatch, push, click };
+  return { self, listeners, showNotification, getNotifications, shown, dispatch, push, click };
 }
 
 function jsonData(payload: unknown) {
@@ -185,29 +194,106 @@ describe("push-sw.js", () => {
   });
 
   describe("with the app window in front", () => {
-    const pushAlert = (worker: ReturnType<typeof loadServiceWorker>) =>
-      worker.push(
-        jsonData({ notification: { title: "Thread completed" }, t3: { path: THREAD_PATH } }),
-      );
+    const TAG = "t3-thread-tag";
+    const alertPayload = (t3: object = { outcome: "completed", path: THREAD_PATH }) => ({
+      notification: { title: "Thread completed", body: "Fix the login flow", tag: TAG },
+      t3,
+    });
+    const pushAlert = (worker: ReturnType<typeof loadServiceWorker>, t3?: object) =>
+      worker.push(jsonData(alertPayload(t3)));
     const focusedApp = () => windowClient(`${ORIGIN}${THREAD_PATH}`, { focused: true });
 
-    // These engines waive the always-show rule while the page is open, and the page alerts itself.
+    // These engines waive the always-show rule while the page is open. The page may have left the
+    // alert to push while it was in the background, so it decides now by its own rules.
     it.each([
       ["Chrome", chromium(CHROME_UA)],
       ["Edge", chromium(EDGE_UA)],
       ["Chrome on Android", chromium(CHROME_ANDROID_UA)],
       ["Firefox on a computer", { userAgent: FIREFOX_UA }],
-    ])("shows nothing on %s", async (_name, navigator) => {
-      const worker = loadServiceWorker({
-        navigator,
-        windows: [windowClient(`${ORIGIN}/settings`), focusedApp()],
-      });
+    ])("hands the alert to the focused window on %s", async (_name, navigator) => {
+      const background = windowClient(`${ORIGIN}/settings`);
+      const focused = focusedApp();
+      const worker = loadServiceWorker({ navigator, windows: [background, focused] });
       await pushAlert(worker);
       expect(worker.self.clients.matchAll).toHaveBeenCalledExactlyOnceWith({
         type: "window",
         includeUncontrolled: true,
       });
       expect(worker.showNotification).not.toHaveBeenCalled();
+      expect(focused.postMessage).toHaveBeenCalledExactlyOnceWith({
+        type: "t3code:push-alert",
+        outcome: "completed",
+        path: THREAD_PATH,
+        body: "Fix the login flow",
+      });
+      expect(parsePushAlertMessage(focused.postMessage.mock.calls[0]?.[0])).toEqual({
+        outcome: "completed",
+        environmentId: "env-1",
+        threadId: "thread-1",
+        body: "Fix the login flow",
+      });
+      expect(background.postMessage).not.toHaveBeenCalled();
+    });
+
+    it.each(WebPushOutcome.literals)("hands over a %s alert", async (outcome) => {
+      const focused = focusedApp();
+      const worker = loadServiceWorker({ navigator: chromium(CHROME_UA), windows: [focused] });
+      await pushAlert(worker, { outcome, path: THREAD_PATH });
+      expect(worker.showNotification).not.toHaveBeenCalled();
+      expect(parsePushAlertMessage(focused.postMessage.mock.calls[0]?.[0])?.outcome).toBe(outcome);
+    });
+
+    // An older alert for the thread, such as an approval since given, must not outlive this one.
+    it("closes the thread's earlier notifications when it hands an alert over", async () => {
+      const worker = loadServiceWorker({
+        navigator: chromium(CHROME_UA),
+        windows: [focusedApp()],
+        shown: [{ tag: TAG }, { tag: "another-thread" }, { tag: TAG }],
+      });
+      await pushAlert(worker);
+      expect(worker.getNotifications).toHaveBeenCalledExactlyOnceWith({ tag: TAG });
+      expect(worker.shown.map(({ close }) => close.mock.calls.length)).toEqual([1, 0, 1]);
+      expect(worker.showNotification).not.toHaveBeenCalled();
+    });
+
+    it("still hands the alert over when the earlier notifications cannot be read", async () => {
+      const focused = focusedApp();
+      const worker = loadServiceWorker({
+        navigator: chromium(CHROME_UA),
+        windows: [focused],
+        getNotifications: async () => {
+          throw new Error("Notifications unavailable.");
+        },
+      });
+      await pushAlert(worker);
+      expect(worker.getNotifications).toHaveBeenCalledOnce();
+      expect(focused.postMessage).toHaveBeenCalledOnce();
+      expect(worker.showNotification).not.toHaveBeenCalled();
+    });
+
+    it("shows the alert when the focused window cannot take it", async () => {
+      const focused = focusedApp();
+      focused.postMessage.mockImplementation(() => {
+        throw new DOMException("The window is gone.", "InvalidStateError");
+      });
+      const worker = loadServiceWorker({ navigator: chromium(CHROME_UA), windows: [focused] });
+      await pushAlert(worker);
+      expect(worker.showNotification).toHaveBeenCalledOnce();
+      expect(worker.getNotifications).not.toHaveBeenCalled();
+    });
+
+    // A push the page could not show must not vanish.
+    it.each([
+      ["no outcome", { path: THREAD_PATH }],
+      ["an unknown outcome", { outcome: "archived", path: THREAD_PATH }],
+      ["a path that names no thread", { outcome: "completed", path: "/settings" }],
+      ["a path the worker refuses", { outcome: "completed", path: "//evil.example/x" }],
+    ])("shows an alert with %s on Chrome", async (_name, t3) => {
+      const focused = focusedApp();
+      const worker = loadServiceWorker({ navigator: chromium(CHROME_UA), windows: [focused] });
+      await pushAlert(worker, t3);
+      expect(worker.showNotification).toHaveBeenCalledOnce();
+      expect(focused.postMessage).not.toHaveBeenCalled();
     });
 
     // Settings sends its test from a focused window, and nothing in the page shows it.
@@ -248,10 +334,13 @@ describe("push-sw.js", () => {
       ],
       ["an unknown browser", undefined],
     ])("still shows the alert on %s", async (_name, navigator) => {
-      const worker = loadServiceWorker({ navigator, windows: [focusedApp()] });
+      const focused = focusedApp();
+      const worker = loadServiceWorker({ navigator, windows: [focused], shown: [{ tag: TAG }] });
       await pushAlert(worker);
       expect(worker.showNotification).toHaveBeenCalledOnce();
       expect(worker.showNotification.mock.calls[0]?.[0]).toBe("Thread completed");
+      expect(focused.postMessage).not.toHaveBeenCalled();
+      expect(worker.shown[0]?.close).not.toHaveBeenCalled();
     });
 
     it.each([

@@ -38,6 +38,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
+import { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WebPushSubscriptions from "../persistence/WebPushSubscriptions.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -298,8 +299,23 @@ const makeHarness = Effect.fnUntraced(function* (
     options.clock === undefined
       ? effect
       : Effect.provideService(effect, Clock.Clock, options.clock);
-  const webPush = yield* Effect.provideContext(WebPush.make, context).pipe(withClock);
   const repository = Context.get(context, WebPushSubscriptions.WebPushSubscriptionRepository);
+  // Only the service's reads fail; the test's own go through.
+  let failingListAlls = 0;
+  const serviceContext = Context.add(
+    context,
+    WebPushSubscriptions.WebPushSubscriptionRepository,
+    WebPushSubscriptions.WebPushSubscriptionRepository.of({
+      ...repository,
+      listAll: () =>
+        Effect.suspend(() => {
+          if (failingListAlls === 0) return repository.listAll();
+          failingListAlls -= 1;
+          return Effect.fail(new PersistenceSqlError({ operation: "test:listAll" }));
+        }),
+    }),
+  );
+  const webPush = yield* Effect.provideContext(WebPush.make, serviceContext).pipe(withClock);
 
   return {
     webPush,
@@ -315,6 +331,9 @@ const makeHarness = Effect.fnUntraced(function* (
     sessions,
     setOnSessionRead: (hook: typeof onSessionRead) => {
       onSessionRead = hook;
+    },
+    failNextListAll: () => {
+      failingListAlls += 1;
     },
     sent,
     responses,
@@ -1037,6 +1056,80 @@ describe("WebPush notifications", () => {
         { t3: { outcome: "failed" } },
       ]);
       expect(sent).toHaveLength(2);
+    }),
+  );
+
+  it.effect("tries an alert again when the devices could not be read", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, repository, sent } = harness;
+      yield* webPush.register(SESSION_A, registration(ENDPOINT_A));
+      harness.threads.set(THREAD_ID, thread());
+      yield* harness.start;
+
+      harness.failNextListAll();
+      yield* harness.emit(THREAD_ID);
+      yield* webPush.drain;
+      expect(sent).toEqual([]);
+      expect(yield* repository.getThreadNotificationKey(THREAD_ID)).toEqual(Option.none());
+
+      yield* harness.emit(THREAD_ID);
+      yield* webPush.drain;
+      expect(sent.map((input) => input.payload)).toMatchObject([{ t3: { outcome: "failed" } }]);
+      expect(yield* repository.getThreadNotificationKey(THREAD_ID)).toEqual(
+        Option.some("failed:run-1"),
+      );
+    }),
+  );
+
+  it.effect.each([
+    { older: "drops", newer: "is hidden", retried: false },
+    { older: "keeps", newer: "fails before it can go out", retried: true },
+  ])("$older an older retry when the newer outcome $newer", ({ retried }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, sent } = harness;
+      const other = ThreadId.make("thread-2");
+      yield* webPush.register(SESSION_A, registration(ENDPOINT_A));
+      harness.threads.set(
+        THREAD_ID,
+        thread({
+          status: "waiting",
+          activityRunStatus: "waiting",
+          latestRunCompletedAt: null,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("request-1"),
+            kind: "command",
+            createdAt: NOW,
+          },
+        }),
+      );
+      harness.responses.push(UNAVAILABLE);
+      yield* harness.start;
+
+      yield* harness.emit(THREAD_ID);
+      yield* harness.nextSend;
+      if (retried) {
+        harness.failNextListAll();
+      } else {
+        harness.setSettings({ hideTaggedThreads: true, hiddenThreadTags: ["private"] });
+        harness.threadTags.set(THREAD_ID, ["private"]);
+      }
+      harness.threads.set(THREAD_ID, thread({ latestRunId: RunId.make("run-2") }));
+      yield* harness.emit(THREAD_ID);
+      // Threads are checked in order, so this alert going out means the one before was handled.
+      harness.threads.set(other, thread({ id: other }));
+      yield* harness.emit(other);
+      yield* harness.nextSend;
+      yield* TestClock.adjust("2 seconds");
+      yield* webPush.drain;
+
+      expect(sent.map((input) => input.payload)).toMatchObject([
+        { t3: { outcome: "approval", path: "/local/thread-1" } },
+        { t3: { outcome: "failed", path: "/local/thread-2" } },
+        ...(retried ? [{ t3: { outcome: "approval", path: "/local/thread-1" } }] : []),
+      ]);
+      expect(sent).toHaveLength(retried ? 3 : 2);
     }),
   );
 

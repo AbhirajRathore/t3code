@@ -4,6 +4,7 @@ import {
   applicationServerKeyMatches,
   base64UrlToUint8Array,
   parseOpenPathMessage,
+  parsePushAlertMessage,
   resolveWebPushSupport,
   subscriptionToRegisterInput,
   type WebPushEnvironment,
@@ -158,5 +159,42 @@ describe("parseOpenPathMessage", () => {
     ["null", null],
   ])("rejects %s", (_name, data) => {
     expect(parseOpenPathMessage(data)).toBeNull();
+  });
+});
+
+describe("parsePushAlertMessage", () => {
+  const message = (fields: object) => ({
+    type: "t3code:push-alert",
+    outcome: "approval",
+    path: "/env%201/thread%2F1",
+    body: "Fix the login flow",
+    ...fields,
+  });
+
+  it("returns the thread and outcome of an alert the worker handed over", () => {
+    expect(parsePushAlertMessage(message({}))).toEqual({
+      outcome: "approval",
+      environmentId: "env 1",
+      threadId: "thread/1",
+      body: "Fix the login flow",
+    });
+    expect(parsePushAlertMessage(message({ body: undefined }))?.body).toBeNull();
+  });
+
+  it.each([
+    ["the settings test", message({ outcome: "test" })],
+    ["a missing outcome", message({ outcome: undefined })],
+    ["a path to another page", message({ path: "/settings" })],
+    ["a longer path", message({ path: "/env/thread/extra" })],
+    ["a path with a query", message({ path: "/env/thread?x=1" })],
+    ["a protocol-relative path", message({ path: "//evil.example/thread" })],
+    ["a badly encoded id", message({ path: "/env/%E0%A4%A" })],
+    ["a blank id", message({ path: "/env/%20" })],
+    ["a non-string path", message({ path: 42 })],
+    ["another message type", message({ type: "t3code:open-path" })],
+    ["a string", "/env/thread"],
+    ["null", null],
+  ])("rejects %s", (_name, data) => {
+    expect(parsePushAlertMessage(data)).toBeNull();
   });
 });

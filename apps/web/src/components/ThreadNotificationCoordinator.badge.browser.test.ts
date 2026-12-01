@@ -1,12 +1,13 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type WebPushOutcome } from "@t3tools/contracts";
 import { threadNotificationTag } from "@t3tools/shared/threadNotificationTag";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { handOverAlert } from "../notifications/pushAlertHandoff";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
@@ -553,4 +554,139 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   state.inApp = false;
   app.changeSettings();
   expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
+});
+
+describe("alerts the push worker hands to the focused window", () => {
+  const COMPLETED_AT = "2026-09-13T07:00:01.000Z";
+  const completedShell = () =>
+    shell({ latestTurn: { turnId: "turn", state: "completed", completedAt: COMPLETED_AT } });
+  const handOver = (outcome: WebPushOutcome) =>
+    handOverAlert({
+      outcome,
+      environmentId: EnvironmentId.make("one"),
+      threadId: ThreadId.make("thread"),
+      body: "Pushed title",
+    });
+  const toastTitles = () => state.toast.mock.calls.map(([toast]) => toast.title);
+
+  // The primary server pushes this browser's alerts, so the page leaves them to the push.
+  function pushing() {
+    const app = setup();
+    state.webPushActive = true;
+    state.inApp = true;
+    registry.set(primaryEnvironmentIdAtom, "one");
+    return app;
+  }
+
+  it("shows an alert the page left to push once the window comes to the front", async () => {
+    await using app = pushing();
+    app.start();
+    state.shells.set("one", completedShell());
+    expect(state.toast).not.toHaveBeenCalled();
+    expect(TestNotification.sent).toEqual([]);
+
+    // The push comes seconds later, after the window came to the front.
+    focused = true;
+    handOver("completed");
+    expect(toastTitles()).toEqual(["Thread completed"]);
+    expect(state.toast.mock.calls[0]?.[0].description).toBe("Test thread");
+    handOver("completed");
+    expect(toastTitles()).toEqual(["Thread completed"]);
+    expect(TestNotification.sent).toEqual([]);
+  });
+
+  it.each([
+    ["in-app notifications are off", { inApp: false, viewing: false }],
+    ["the thread is the one in view", { inApp: true, viewing: true }],
+  ])("shows nothing when %s", async (_name, { inApp, viewing }) => {
+    await using app = pushing();
+    app.start();
+    state.shells.set("one", completedShell());
+    focused = true;
+    state.inApp = inApp;
+    if (viewing) app.openThread("one", "thread");
+    handOver("completed");
+    expect(state.toast).not.toHaveBeenCalled();
+    expect(TestNotification.sent).toEqual([]);
+  });
+
+  it.each([
+    ["it toasted", "other"],
+    ["the thread was in view", "thread"],
+  ])("does not repeat an alert the front window already dealt with (%s)", async (_name, viewed) => {
+    await using app = pushing();
+    focused = true;
+    app.start();
+    app.openThread("one", viewed);
+    state.shells.set("one", completedShell());
+    const shown = toastTitles();
+    app.openThread("one", "other");
+    handOver("completed");
+    expect(toastTitles()).toEqual(shown);
+
+    // The thread's next alert still shows when the page left it to push.
+    focused = false;
+    state.shells.set("one", shell({ hasPendingApprovals: true }));
+    focused = true;
+    handOver("approval");
+    expect(toastTitles()).toEqual([...shown, "Approval needed"]);
+  });
+
+  it("does not repeat a handed-over alert when the page sees the change afterwards", async () => {
+    await using app = pushing();
+    focused = true;
+    app.start();
+    handOver("approval");
+    state.shells.set("one", shell({ hasPendingApprovals: true }));
+    expect(toastTitles()).toEqual(["Approval needed"]);
+  });
+
+  it("shows the thread's next alert of the same kind once the page caught up", async () => {
+    await using app = pushing();
+    focused = true;
+    app.start();
+    // Answered on another device before this page saw it, so the page never alerts for it.
+    handOver("approval");
+    state.shells.set("one", shell());
+    state.shells.set("one", shell({ hasPendingApprovals: true, pendingRequestId: "request-2" }));
+    expect(toastTitles()).toEqual(["Approval needed", "Approval needed"]);
+  });
+
+  it("does not repeat a wake completion handed over before its grace ended", async () => {
+    await using app = pushing();
+    using _timers = fakeTimers();
+    const wake = (turnState: string, completedAt: string | null) => ({
+      status: "live",
+      snapshot: Option.some({
+        threads: [
+          {
+            ...toV2ThreadShell({
+              ...thread,
+              latestTurn: { turnId: "wake", state: turnState, completedAt },
+            }),
+            latestRunBackgroundWake: true,
+          },
+        ],
+      }),
+    });
+    focused = true;
+    app.start();
+    state.shells.set("one", wake("running", null));
+    // The socket was down, so the push arrives before the page sees the wake finish.
+    handOver("completed");
+    state.shells.set("one", wake("completed", COMPLETED_AT));
+    vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
+    expect(toastTitles()).toEqual(["Thread completed"]);
+  });
+
+  it("shows a system notification when the window left the front before the alert arrived", async () => {
+    await using app = pushing();
+    app.start();
+    state.shells.set("one", completedShell());
+    handOver("completed");
+    expect(state.toast).not.toHaveBeenCalled();
+    expect(TestNotification.sent.map(({ title, tag }) => [title, tag])).toEqual([
+      ["Thread completed", threadNotificationTag("one", "thread")],
+    ]);
+  });
 });

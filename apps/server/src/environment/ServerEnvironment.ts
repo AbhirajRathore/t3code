@@ -212,8 +212,7 @@ export const make = Effect.gen(function* () {
     serverConfig.desktopTelemetryControlFd !== undefined;
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
-  // The WebPush service runs on this same load; without keys every webPush RPC is refused.
-  const webPush = Option.isSome(yield* WebPushVapidKeys.WebPushVapidKeysResult);
+  const webPush = yield* WebPushVapidKeys.WebPushAvailability;
   const descriptor: ExecutionEnvironmentDescriptor = {
     environmentId,
     label,
@@ -365,8 +364,12 @@ export const make = Effect.gen(function* () {
 
 export const layerIdentity = Layer.effect(ServerEnvironmentIdentity, makeIdentity);
 
+// Leaves `WebPushAvailability` to the caller: the running server provides its key load, and other
+// commands `WebPushVapidKeys.layerUnavailable`, so they never create or replace the key pair.
 export const layer = Layer.effect(ServerEnvironment, make).pipe(
   Layer.provideMerge(layerIdentity),
   Layer.provide(ProcessRunner.layer),
-  Layer.provide(WebPushVapidKeys.layerResult),
 );
+
+/** The running server's environment, which advertises Web Push from the server's own key load. */
+export const layerServer = layer.pipe(Layer.provide(WebPushVapidKeys.layerAvailability));

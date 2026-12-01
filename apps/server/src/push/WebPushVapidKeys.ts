@@ -213,3 +213,17 @@ export const layerResult = Layer.effect(
     ),
   ),
 );
+
+/** Whether this process serves Web Push, as its environment descriptor advertises. */
+export class WebPushAvailability extends Context.Service<WebPushAvailability, boolean>()(
+  "t3/push/WebPushVapidKeys/WebPushAvailability",
+) {}
+
+// The running server's answer is its one key load, the same one the WebPush service runs on.
+export const layerAvailability = Layer.effect(
+  WebPushAvailability,
+  Effect.map(WebPushVapidKeysResult, Option.isSome),
+).pipe(Layer.provide(layerResult));
+
+// Other commands never serve Web Push, so only the running server creates or replaces the key pair.
+export const layerUnavailable = Layer.succeed(WebPushAvailability, false);

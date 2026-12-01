@@ -1,4 +1,11 @@
-import type { WebPushNotificationTitles, WebPushRegisterInput } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  WebPushOutcome,
+  type WebPushNotificationTitles,
+  type WebPushRegisterInput,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 export type WebPushSupport =
   | "supported"
@@ -20,6 +27,8 @@ export interface WebPushEnvironment {
 
 /** The message `push-sw.js` posts to an open window when a notification is tapped. */
 const WEB_PUSH_OPEN_PATH_MESSAGE = "t3code:open-path";
+/** The message `push-sw.js` posts to a focused window in place of showing a thread alert. */
+const WEB_PUSH_ALERT_MESSAGE = "t3code:push-alert";
 
 export function resolveWebPushSupport(environment: WebPushEnvironment): WebPushSupport {
   if (environment.isElectron || environment.isHostedStaticApp) return "unsupported";
@@ -96,4 +105,41 @@ export function parseOpenPathMessage(data: unknown): string | null {
     return null;
   }
   return normalizeAppPath(data.path);
+}
+
+const isWebPushOutcome = Schema.is(WebPushOutcome);
+const isEnvironmentId = Schema.is(EnvironmentId);
+const isThreadId = Schema.is(ThreadId);
+// The server's thread path: the environment and thread ids, each URI-encoded.
+const THREAD_PATH = /^\/([^/?#]+)\/([^/?#]+)$/u;
+
+function decodePathSegment(segment: string | undefined): string | null {
+  if (segment === undefined) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+/** A pushed thread alert the push worker handed to this page to show by its own rules. */
+export interface HandedOverAlert {
+  readonly outcome: WebPushOutcome;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  /** The thread title the push carried. */
+  readonly body: string | null;
+}
+
+export function parsePushAlertMessage(data: unknown): HandedOverAlert | null {
+  if (typeof data !== "object" || data === null) return null;
+  if (!("type" in data) || data.type !== WEB_PUSH_ALERT_MESSAGE) return null;
+  const outcome = "outcome" in data ? data.outcome : undefined;
+  const path = "path" in data && typeof data.path === "string" ? THREAD_PATH.exec(data.path) : null;
+  if (!isWebPushOutcome(outcome) || path === null) return null;
+  const environmentId = decodePathSegment(path[1]);
+  const threadId = decodePathSegment(path[2]);
+  if (!isEnvironmentId(environmentId) || !isThreadId(threadId)) return null;
+  const body = "body" in data && typeof data.body === "string" ? data.body : null;
+  return { outcome, environmentId, threadId, body };
 }

@@ -8,6 +8,7 @@ import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -140,4 +141,34 @@ it.effect("links a file of environments, reports each line, and fails when one d
       expect(redacted).not.toMatch(/alice|hunter2|s3cret/);
     }),
   ).pipe(Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
+);
+
+it.effect("leaves the Web Push key pair to the running server", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
+      const { secretsDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      const keyPairPath = NodePath.join(secretsDir, "web-push-vapid-p256-key-pair.bin");
+      const list = runCli(["environment", "list", "--base-dir", baseDir]);
+
+      yield* list;
+      expect(yield* fs.exists(keyPairPath)).toBe(false);
+
+      // One the server cannot use is still the server's to replace.
+      yield* fs.writeFileString(keyPairPath, "unusable");
+      yield* list;
+      expect(yield* fs.readFileString(keyPairPath)).toBe("unusable");
+
+      const printed = [...(yield* TestConsole.logLines), ...(yield* TestConsole.errorLines)];
+      expect(printed.map(String).filter((line) => line.includes("Web Push"))).toEqual([]);
+    }),
+  ).pipe(
+    Effect.provide(
+      Layer.mergeAll(layerCliRuntime, TestConsole.layer).pipe(
+        // A developer's own T3CODE_WEB_PUSH_* keys would skip the stored key pair.
+        Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+      ),
+    ),
+  ),
 );
