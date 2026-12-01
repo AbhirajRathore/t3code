@@ -33,6 +33,7 @@ import { trimAsciiWhitespace } from "@t3tools/contracts";
 import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 export class GitWorkflowService extends Context.Service<
@@ -77,6 +78,10 @@ export class GitWorkflowService extends Context.Service<
     /** The checkout's own HEAD file, inside a linked worktree's admin directory when there is one. */
     readonly headPath: (cwd: string) => Effect.Effect<string | null, never>;
     readonly pullCurrentBranch: (cwd: string) => Effect.Effect<VcsPullResult, GitCommandError>;
+    readonly readConflict: GitVcsDriver.GitVcsDriver["Service"]["readConflict"];
+    readonly resolveConflict: GitVcsDriver.GitVcsDriver["Service"]["resolveConflict"];
+    readonly continueOperation: GitVcsDriver.GitVcsDriver["Service"]["continueOperation"];
+    readonly abortOperation: GitVcsDriver.GitVcsDriver["Service"]["abortOperation"];
     readonly runStackedAction: (
       input: GitRunStackedActionInput,
       options?: GitManager.GitRunStackedActionOptions,
@@ -197,6 +202,7 @@ export const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitManager = yield* GitManager.GitManager;
   const fileSystem = yield* FileSystem.FileSystem;
+  const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
@@ -241,6 +247,25 @@ export const make = Effect.gen(function* () {
     );
     return handle;
   });
+
+  // Conflict edits write files and run Git there, so cwd must be a project, tracked folder or worktree.
+  const ensureWorkspaceGitCommand = Effect.fn("GitWorkflowService.ensureWorkspaceGitCommand")(
+    function* (operation: string, cwd: string) {
+      yield* knownWorkspaces.assertContains(cwd).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GitCommandError({
+              operation,
+              command: "vcs-route",
+              cwd,
+              detail: "This folder is not an open project, tracked folder, or worktree.",
+              cause,
+            }),
+        ),
+      );
+      return yield* ensureGitCommand(operation, cwd);
+    },
+  );
 
   const detectGitRepositoryForStatus = Effect.fn("GitWorkflowService.detectGitRepositoryForStatus")(
     function* (operation: string, cwd: string) {
@@ -423,6 +448,26 @@ export const make = Effect.gen(function* () {
     pullCurrentBranch: Effect.fn("GitWorkflowService.pullCurrentBranch")(function (cwd) {
       return ensureGitCommand("GitWorkflowService.pullCurrentBranch", cwd).pipe(
         Effect.andThen(git.pullCurrentBranch(cwd)),
+      );
+    }),
+    readConflict: Effect.fn("GitWorkflowService.readConflict")(function (input) {
+      return ensureWorkspaceGitCommand("GitWorkflowService.readConflict", input.cwd).pipe(
+        Effect.andThen(git.readConflict(input)),
+      );
+    }),
+    resolveConflict: Effect.fn("GitWorkflowService.resolveConflict")(function (input) {
+      return ensureWorkspaceGitCommand("GitWorkflowService.resolveConflict", input.cwd).pipe(
+        Effect.andThen(git.resolveConflict(input)),
+      );
+    }),
+    continueOperation: Effect.fn("GitWorkflowService.continueOperation")(function (cwd) {
+      return ensureWorkspaceGitCommand("GitWorkflowService.continueOperation", cwd).pipe(
+        Effect.andThen(git.continueOperation(cwd)),
+      );
+    }),
+    abortOperation: Effect.fn("GitWorkflowService.abortOperation")(function (cwd) {
+      return ensureWorkspaceGitCommand("GitWorkflowService.abortOperation", cwd).pipe(
+        Effect.andThen(git.abortOperation(cwd)),
       );
     }),
     runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function (input, options) {

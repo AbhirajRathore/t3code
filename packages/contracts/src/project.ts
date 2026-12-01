@@ -502,6 +502,14 @@ export const ProjectFileFailure = Schema.Literals([
   "path_not_file",
   "binary_file",
   "operation_failed",
+  /** Create or rename onto a path that is already taken. */
+  "entry_exists",
+  /** Rename or delete of a path that is not there. */
+  "entry_missing",
+  /** The workspace folder itself cannot be renamed or deleted from inside it. */
+  "workspace_root",
+  /** A delete asked for the trash where the server machine has none. */
+  "trash_unavailable",
 ]);
 export type ProjectFileFailure = typeof ProjectFileFailure.Type;
 
@@ -514,6 +522,9 @@ export const ProjectFileOperation = Schema.Literals([
   "close",
   "make-directory",
   "write-file",
+  "rename",
+  "remove",
+  "trash",
 ]);
 export type ProjectFileOperation = typeof ProjectFileOperation.Type;
 
@@ -565,6 +576,59 @@ export const ProjectWriteFileResult = Schema.Struct({
 });
 export type ProjectWriteFileResult = typeof ProjectWriteFileResult.Type;
 
+const ProjectEntryPath = Schema.NonEmptyString.check(
+  Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH),
+);
+
+/** Creates an empty file or folder; fails when the path is taken. */
+export const ProjectCreateEntryInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  relativePath: ProjectEntryPath,
+  kind: ProjectEntryKind,
+});
+export type ProjectCreateEntryInput = typeof ProjectCreateEntryInput.Type;
+
+export const ProjectCreateEntryResult = Schema.Struct({
+  relativePath: Schema.NonEmptyString,
+});
+export type ProjectCreateEntryResult = typeof ProjectCreateEntryResult.Type;
+
+/** Renames or moves a file or folder; fails when the destination is taken. */
+export const ProjectRenameEntryInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  fromPath: ProjectEntryPath,
+  toPath: ProjectEntryPath,
+});
+export type ProjectRenameEntryInput = typeof ProjectRenameEntryInput.Type;
+
+export const ProjectRenameEntryResult = Schema.Struct({
+  relativePath: Schema.NonEmptyString,
+});
+export type ProjectRenameEntryResult = typeof ProjectRenameEntryResult.Type;
+
+const PROJECT_DELETE_ENTRIES_MAX = 100;
+
+/** `trash` moves entries to the server machine's trash; `permanent` removes them for good. */
+export const ProjectDeleteMode = Schema.Literals(["trash", "permanent"]);
+export type ProjectDeleteMode = typeof ProjectDeleteMode.Type;
+
+export const ProjectDeleteEntriesInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  paths: Schema.Array(ProjectEntryPath).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(PROJECT_DELETE_ENTRIES_MAX),
+  ),
+  mode: ProjectDeleteMode,
+});
+export type ProjectDeleteEntriesInput = typeof ProjectDeleteEntriesInput.Type;
+
+export const ProjectDeleteEntriesResult = Schema.Struct({
+  /** Every path that was removed, in request order. */
+  deleted: Schema.Array(Schema.NonEmptyString),
+  mode: ProjectDeleteMode,
+});
+export type ProjectDeleteEntriesResult = typeof ProjectDeleteEntriesResult.Type;
+
 export const ProjectEnsureScratchResult = Schema.Struct({
   projectId: ProjectId,
 });
@@ -592,6 +656,51 @@ export const ProjectCreateFromThreadResult = Schema.Struct({
   projectId: ProjectId,
 });
 export type ProjectCreateFromThreadResult = typeof ProjectCreateFromThreadResult.Type;
+
+/** A create, rename, or delete of a workspace entry failed. */
+export class ProjectFileEntryError extends Schema.TaggedError<ProjectFileEntryError>()(
+  "ProjectFileEntryError",
+  {
+    cwd: Schema.optional(TrimmedNonEmptyString),
+    relativePath: Schema.optional(Schema.NonEmptyString),
+    failure: Schema.optional(ProjectFileFailure),
+    resolvedPath: Schema.optional(Schema.NonEmptyString),
+    resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+    operation: Schema.optional(ProjectFileOperation),
+    operationPath: Schema.optional(Schema.NonEmptyString),
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  // @effect-diagnostics-next-line overriddenSchemaConstructor:off
+  constructor(props: ProjectFileFailureContext) {
+    super({
+      ...props,
+      message:
+        decodedProjectErrorMessage(props) ??
+        projectFileEntryMessage(props.failure, props.relativePath, props.cwd),
+    } as any);
+  }
+}
+
+function projectFileEntryMessage(
+  failure: ProjectFileFailure,
+  relativePath: string,
+  cwd: string,
+): string {
+  switch (failure) {
+    case "entry_exists":
+      return `'${relativePath}' already exists.`;
+    case "entry_missing":
+      return `'${relativePath}' does not exist.`;
+    case "workspace_root":
+      return "The workspace folder itself cannot be changed here.";
+    case "trash_unavailable":
+      return "This server has no trash to move files to.";
+    default:
+      return `Failed to change workspace entry '${relativePath}' in '${cwd}'.`;
+  }
+}
 
 export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileError>()(
   "ProjectWriteFileError",

@@ -101,6 +101,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
         (surface.host === undefined || typeof surface.host === "string") &&
         (surface.url === undefined || typeof surface.url === "string")
       );
+    case "conflict":
+      return typeof surface.path === "string";
     case "issue":
       return (
         typeof surface.projectId === "string" &&

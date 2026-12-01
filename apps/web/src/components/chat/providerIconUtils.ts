@@ -27,24 +27,32 @@ function stripLeadingQualifier(value: string, qualifier: string | null | undefin
   return value.replace(pattern, "").trim() || value;
 }
 
-/** Provider name shown beside a model, such as Claude or Cursor. */
-export function providerListLabel(
-  driverKind: ProviderDriverKind | null | undefined,
-  fallback?: string | null,
+/**
+ * Provider name shown beside a model. The driver's label (Claude, Codex) is enough until two
+ * instances share a driver; then each instance's own name tells them apart. ACP Registry
+ * entries are different agents behind one driver, so they always use their own name.
+ */
+export function providerInstanceLabel(
+  entry: { readonly driverKind: ProviderDriverKind; readonly displayName: string },
+  distinguish: boolean,
 ): string {
-  const label = driverKind ? providerClients.get(driverKind)?.label : undefined;
-  return label ?? fallback?.trim() ?? "";
+  const instanceName = entry.displayName.trim();
+  const driverLabel = providerClients.get(entry.driverKind)?.label;
+  if (!driverLabel) return instanceName;
+  if (!instanceName) return driverLabel;
+  if (entry.driverKind === "acpRegistry") return instanceName;
+  if (!distinguish) return driverLabel;
+  return instanceName.toLocaleLowerCase().includes(driverLabel.toLocaleLowerCase())
+    ? instanceName
+    : `${driverLabel} ${instanceName}`;
 }
 
-export function modelLabelWithProvider(
-  modelLabel: string,
-  driverKind: ProviderDriverKind | null | undefined,
-  fallback?: string | null,
-): string {
-  const provider = providerListLabel(driverKind, fallback);
-  if (!provider) return modelLabel;
-  if (modelLabel.toLocaleLowerCase().startsWith(provider.toLocaleLowerCase())) return modelLabel;
-  return `${provider} ${modelLabel}`;
+export function modelLabelWithProvider(modelLabel: string, providerLabel: string): string {
+  if (!providerLabel) return modelLabel;
+  if (modelLabel.toLocaleLowerCase().startsWith(providerLabel.toLocaleLowerCase())) {
+    return modelLabel;
+  }
+  return `${providerLabel} ${modelLabel}`;
 }
 
 export function getDisplayModelName(

@@ -258,6 +258,8 @@ import {
   remoteProjectSourceIcon,
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
+import { useCommandPaletteIdeItems } from "./CommandPaletteIdeItems";
+import { dispatchIdeWorkbenchAction, isIdeWorkbenchMounted } from "./chat/ideWorkbenchBus";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
 import {
   CommandPaletteThreadQueryContext,
@@ -838,6 +840,7 @@ function OpenCommandPaletteDialog(props: {
     currentProjectId,
   );
   const currentProjectCwd = currentProject?.workspaceRoot ?? null;
+  const ideActionItems = useCommandPaletteIdeItems();
   const currentThreadActionItems = useCommandPaletteThreadActions({
     threadRef: activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
     projectCwd: currentProjectCwd,
@@ -1701,12 +1704,19 @@ function OpenCommandPaletteDialog(props: {
     searchTerms: ["search project", "find in files", "grep", "content search", "text search"],
     title: gt("Search project contents"),
     icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
-    keepOpen: true,
+    // The IDE workbench searches in its Search side bar, so the palette closes instead.
+    keepOpen: !isIdeWorkbenchMounted(),
     shortcutCommand: "projectSearch.toggle",
     run: async () => {
+      if (isIdeWorkbenchMounted()) {
+        dispatchIdeWorkbenchAction({ type: "focus-search" });
+        return;
+      }
       openChildSearch("content", { query, linkedThreadSearch });
     },
   });
+
+  actionItems.push(...ideActionItems);
 
   if (newProjectEnvironmentOptions.length > 0) {
     actionItems.push({

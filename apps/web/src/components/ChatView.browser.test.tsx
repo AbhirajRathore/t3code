@@ -62,6 +62,7 @@ import {
   WORKSPACE_LAYOUT_STORAGE_KEY,
   WorkspaceLayoutMode,
 } from "~/workspaceLayoutMode";
+import { IDE_ACTIVITY_STORAGE_KEY } from "./chat/ideWorkbenchActivity";
 import { act, fakeTimers, render } from "../../test/render";
 
 const PNG = Uint8Array.from(
@@ -1523,16 +1524,38 @@ it("puts files on the left and the composer on the right in IDE layout", async (
     await router.load();
     await using _app = await render(<AppRoot router={router} />, { router: false });
 
+    await vi.waitFor(
+      () => {
+        const tree = document.querySelector("[data-ide-file-tree]");
+        const dock = document.querySelector("[data-ide-agent-dock]");
+        expect(tree).toBeTruthy();
+        expect(dock).toBeTruthy();
+        expect(tree!.compareDocumentPosition(dock!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+        expect(dock!.querySelector("[data-testid=composer-editor]")).toBeTruthy();
+        expect(dock!.querySelector("[data-chat-provider-model-picker-label]")).toBeTruthy();
+        expect(dock!.querySelector("[data-ide-server]")).toBeTruthy();
+        expect(dock!.querySelector("[data-ide-thread-list]")).toBeTruthy();
+        // The dock holds the thread list, so the left sidebar steps aside.
+        expect(document.querySelector("[data-app-sidebar]")).toBeNull();
+      },
+      { timeout: 5_000 },
+    );
+
+    // Side-bar activities switch the side bar; clicking the open one collapses it.
+    const activityBar = page.getByRole("toolbar", { name: "Workbench" });
+    await activityBar.getByRole("button", { name: "Source Control", exact: true }).click();
     await vi.waitFor(() => {
-      const tree = document.querySelector("[data-ide-file-tree]");
-      const dock = document.querySelector("[data-ide-agent-dock]");
-      expect(tree).toBeTruthy();
-      expect(dock).toBeTruthy();
-      expect(tree!.compareDocumentPosition(dock!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-      expect(dock!.querySelector("[data-testid=composer-editor]")).toBeTruthy();
-      expect(dock!.querySelector("[data-chat-provider-model-picker-label]")).toBeTruthy();
-      expect(dock!.querySelector("[data-ide-server]")).toBeTruthy();
-      expect(dock!.querySelector("[data-ide-thread-list]")).toBeTruthy();
+      expect(document.querySelector("[data-ide-changes]")).toBeTruthy();
+      expect(document.querySelector("[data-ide-file-tree]")).toBeNull();
+    });
+    expect(localStorage.getItem(IDE_ACTIVITY_STORAGE_KEY)).toBe(JSON.stringify("scm"));
+    await activityBar.getByRole("button", { name: "Source Control", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-ide-side-panel]")).toBeNull();
+    });
+    await activityBar.getByRole("button", { name: "Explorer", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-ide-file-tree]")).toBeTruthy();
     });
 
     await page.getByRole("button", { name: "Maximize panel", exact: true }).click();
@@ -1557,6 +1580,9 @@ it("puts files on the left and the composer on the right in IDE layout", async (
     await vi.waitFor(() => {
       expect(document.querySelector("[data-workspace-layout=chat]")).toBeTruthy();
       expect(document.querySelector("[data-ide-workbench]")).toBeNull();
+      // Narrow windows render no dock, so the left sidebar must come back with the threads.
+      expect(document.querySelector("[data-ide-agent-dock]")).toBeNull();
+      expect(document.querySelector("[data-app-sidebar]")).toBeTruthy();
     });
   } finally {
     writeLocalStorageValue(
@@ -1565,5 +1591,6 @@ it("puts files on the left and the composer on the right in IDE layout", async (
       DEFAULT_WORKSPACE_LAYOUT_MODE,
       WorkspaceLayoutMode,
     );
+    localStorage.removeItem(IDE_ACTIVITY_STORAGE_KEY);
   }
 });

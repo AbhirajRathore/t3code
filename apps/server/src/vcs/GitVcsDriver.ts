@@ -27,6 +27,13 @@ import {
   type VcsCreateWorktreeResult,
   type ReviewBranchCommitsInput,
   type ReviewBranchCommitsResult,
+  type ReviewBlameInput,
+  type ReviewBlameResult,
+  type VcsOperationResult,
+  type VcsReadConflictInput,
+  type VcsReadConflictResult,
+  type VcsResolveConflictInput,
+  type VcsResolveConflictResult,
   type ReviewDiffPreviewInput,
   type ReviewDiffPreviewResult,
   type ReviewDiffFileContentsInput,
@@ -472,6 +479,22 @@ export class GitVcsDriver extends Context.Service<
     readonly getReviewDiffPreview: (
       input: ReviewDiffPreviewInput,
     ) => Effect.Effect<ReviewDiffPreviewResult, GitCommandError>;
+    /** Who last changed each line of a file, uncommitted lines included. */
+    readonly getReviewBlame: (
+      input: ReviewBlameInput,
+    ) => Effect.Effect<ReviewBlameResult, GitCommandError>;
+    /** A conflicted file's base, ours, theirs, and working versions. */
+    readonly readConflict: (
+      input: VcsReadConflictInput,
+    ) => Effect.Effect<VcsReadConflictResult, GitCommandError>;
+    /** Writes or removes a conflicted file and marks it resolved. */
+    readonly resolveConflict: (
+      input: VcsResolveConflictInput,
+    ) => Effect.Effect<VcsResolveConflictResult, GitCommandError>;
+    /** Continues the merge, rebase, cherry-pick, or revert in progress. */
+    readonly continueOperation: (cwd: string) => Effect.Effect<VcsOperationResult, GitCommandError>;
+    /** Aborts the merge, rebase, cherry-pick, or revert in progress. */
+    readonly abortOperation: (cwd: string) => Effect.Effect<VcsOperationResult, GitCommandError>;
     readonly getReviewDiffFileContents: (
       input: ReviewDiffFileContentsInput,
     ) => Effect.Effect<ReviewDiffFileContentsResult, GitCommandError>;

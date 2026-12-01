@@ -92,6 +92,7 @@ import {
   ProjectSearchContentsError,
   ProjectSearchEntriesError,
   ProjectWriteFileError,
+  ProjectFileEntryError,
   ProjectMutationError,
   ProviderUploadFeedbackError,
   ProviderSetupError,
@@ -730,6 +731,14 @@ function projectFileFailureContext(
       return { failure: "path_not_file", resolvedPath: error.resolvedPath };
     case "WorkspaceBinaryFileError":
       return { failure: "binary_file", resolvedPath: error.resolvedPath };
+    case "WorkspaceEntryExistsError":
+      return { failure: "entry_exists", resolvedPath: error.resolvedPath };
+    case "WorkspaceEntryMissingError":
+      return { failure: "entry_missing", resolvedPath: error.resolvedPath };
+    case "WorkspaceRootEntryError":
+      return { failure: "workspace_root" };
+    case "WorkspaceTrashUnavailableError":
+      return { failure: "trash_unavailable" };
     default:
       return unexpectedCompatibilityError(error);
   }
@@ -3264,6 +3273,49 @@ export const layerWsRpc = (
                 }),
             ),
           ),
+        [WS_METHODS.projectsCreateEntry]: (input) =>
+          workspaceFileSystem.createEntry(input).pipe(
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+            Effect.mapError(
+              (cause) =>
+                new ProjectFileEntryError({
+                  cwd: input.cwd,
+                  relativePath: input.relativePath,
+                  ...projectFileFailureContext(cause),
+                  cause,
+                }),
+            ),
+          ),
+        [WS_METHODS.projectsRenameEntry]: (input) =>
+          workspaceFileSystem.renameEntry(input).pipe(
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+            Effect.mapError(
+              (cause) =>
+                new ProjectFileEntryError({
+                  cwd: input.cwd,
+                  // Name the path that failed: the destination when it is taken, the source otherwise.
+                  relativePath: ("relativePath" in cause && cause.relativePath) || input.fromPath,
+                  ...projectFileFailureContext(cause),
+                  cause,
+                }),
+            ),
+          ),
+        [WS_METHODS.projectsDeleteEntries]: (input) =>
+          workspaceFileSystem.deleteEntries(input).pipe(
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+            Effect.mapError(
+              (cause) =>
+                new ProjectFileEntryError({
+                  cwd: input.cwd,
+                  // Name the path that failed, not the first one asked for.
+                  relativePath:
+                    ("relativePath" in cause && cause.relativePath) ||
+                    (input.paths[0] ?? input.cwd),
+                  ...projectFileFailureContext(cause),
+                  cause,
+                }),
+            ),
+          ),
         [WS_METHODS.projectsMutate]: (mutation) =>
           startup.enqueueCommand(mutateProject(mutation)).pipe(
             Effect.mapError(
@@ -3414,6 +3466,15 @@ export const layerWsRpc = (
                 refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true }), Effect.as(result)),
             }),
           ),
+        [WS_METHODS.vcsReadConflict]: (input) => gitWorkflow.readConflict(input),
+        [WS_METHODS.vcsResolveConflict]: (input) =>
+          gitWorkflow.resolveConflict(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+        [WS_METHODS.vcsContinueOperation]: (input) =>
+          gitWorkflow
+            .continueOperation(input.cwd)
+            .pipe(Effect.ensuring(refreshGitStatus(input.cwd))),
+        [WS_METHODS.vcsAbortOperation]: (input) =>
+          gitWorkflow.abortOperation(input.cwd).pipe(Effect.ensuring(refreshGitStatus(input.cwd))),
         [WS_METHODS.gitRunStackedAction]: (input) =>
           Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
             gitWorkflow
@@ -3535,6 +3596,7 @@ export const layerWsRpc = (
         [WS_METHODS.vcsInit]: (input) =>
           vcsProvisioning.initRepository(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
+        [WS_METHODS.reviewGetBlame]: (input) => review.getBlame(input),
         [WS_METHODS.reviewGetDiffPreview]: (input) => review.getDiffPreview(input),
         [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
         [WS_METHODS.terminalOpen]: (input) =>

@@ -1,4 +1,8 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import {
+  DEFAULT_RESOLVED_KEYBINDINGS,
+  parseKeybindingWhenExpression,
+} from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { dispatchMenuAction, registerCommands, registerMenuAction } from "./dispatcher";
@@ -166,5 +170,81 @@ describe("command dispatcher", () => {
 
     expect(newer).toHaveBeenCalledOnce();
     expect(older).toHaveBeenCalledOnce();
+  });
+
+  describe("Mod+S in a file editor", () => {
+    function pressSave(target: HTMLElement): KeyboardEvent {
+      const isMac = navigator.platform.toLowerCase().includes("mac");
+      const event = new KeyboardEvent("keydown", {
+        key: "s",
+        code: "KeyS",
+        metaKey: isMac,
+        ctrlKey: !isMac,
+        cancelable: true,
+        bubbles: true,
+      });
+      target.dispatchEvent(event);
+      return event;
+    }
+
+    function setup(keybindings: ResolvedKeybindingsConfig) {
+      const editor = document.createElement("div");
+      editor.dataset.fileEditor = "";
+      const field = document.createElement("div");
+      field.tabIndex = 0;
+      editor.append(field);
+      const outside = document.createElement("div");
+      outside.tabIndex = 0;
+      document.body.append(editor, outside);
+      const stash = vi.fn((event: KeyboardEvent) => event.preventDefault());
+      const save = vi.fn((event: KeyboardEvent) => event.preventDefault());
+      const stack = new DisposableStack();
+      // The editor registers first and the composer after, the order a thread switch gives.
+      stack.defer(
+        registerCommands(
+          { "file.save": save },
+          {
+            capture: true,
+            keybindings: () => keybindings,
+            when: (e) => editor.contains(e.target as Node),
+          },
+        ),
+      );
+      stack.defer(
+        registerCommands(
+          { "composer.stash": stash },
+          { capture: true, keybindings: () => keybindings },
+        ),
+      );
+      stack.defer(() => {
+        editor.remove();
+        outside.remove();
+      });
+      return { field, outside, stash, save, stack };
+    }
+
+    it("saves the file instead of stashing the prompt", () => {
+      const { field, outside, stash, save, stack } = setup(DEFAULT_RESOLVED_KEYBINDINGS);
+      using _stack = stack;
+      expect(pressSave(field).defaultPrevented).toBe(true);
+      expect(save).toHaveBeenCalledOnce();
+      expect(stash).not.toHaveBeenCalled();
+      pressSave(outside);
+      expect(stash).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledOnce();
+    });
+
+    it("still saves under a config that kept the older stash rule", () => {
+      const olderStashRule = DEFAULT_RESOLVED_KEYBINDINGS.map((binding) =>
+        binding.command === "composer.stash"
+          ? { ...binding, whenAst: parseKeybindingWhenExpression("!terminalFocus")! }
+          : binding,
+      );
+      const { field, stash, save, stack } = setup(olderStashRule);
+      using _stack = stack;
+      pressSave(field);
+      expect(save).toHaveBeenCalledOnce();
+      expect(stash).not.toHaveBeenCalled();
+    });
   });
 });

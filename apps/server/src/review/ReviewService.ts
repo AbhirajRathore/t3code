@@ -10,6 +10,8 @@ import {
   VcsUnsupportedOperationError,
   type ReviewBranchCommitsInput,
   type ReviewBranchCommitsResult,
+  type ReviewBlameInput,
+  type ReviewBlameResult,
   type ReviewDiffFileContentsInput,
   type ReviewDiffFileContentsResult,
   type ReviewDiffPreviewError,
@@ -24,6 +26,7 @@ import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 
 const WORKSPACE_BOUND_SUBJECTS = {
   "ReviewService.getBranchCommits": "commit list",
+  "ReviewService.getBlame": "blame",
   "ReviewService.getDiffPreview": "diff preview",
   "ReviewService.getDiffFileContents": "diff file contents",
 } as const;
@@ -34,6 +37,9 @@ export class ReviewService extends Context.Service<
     readonly getBranchCommits: (
       input: ReviewBranchCommitsInput,
     ) => Effect.Effect<ReviewBranchCommitsResult, ReviewDiffPreviewError>;
+    readonly getBlame: (
+      input: ReviewBlameInput,
+    ) => Effect.Effect<ReviewBlameResult, ReviewDiffPreviewError>;
     readonly getDiffPreview: (
       input: ReviewDiffPreviewInput,
     ) => Effect.Effect<ReviewDiffPreviewResult, ReviewDiffPreviewError>;
@@ -110,6 +116,22 @@ export const make = Effect.gen(function* () {
     return yield* git.getReviewBranchCommits(input);
   });
 
+  const getBlame: ReviewService["Service"]["getBlame"] = Effect.fn("ReviewService.getBlame")(
+    function* (input) {
+      yield* assertWorkspaceBoundCwd("ReviewService.getBlame", input.cwd);
+      const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
+      if (!handle) return { ranges: [], commits: [], truncated: false };
+      if (handle.kind !== "git") {
+        return yield* new VcsUnsupportedOperationError({
+          operation: "ReviewService.getBlame",
+          kind: handle.kind,
+          detail: "Blame requires a Git repository.",
+        });
+      }
+      return yield* git.getReviewBlame(input);
+    },
+  );
+
   const getDiffPreview: ReviewService["Service"]["getDiffPreview"] = Effect.fn(
     "ReviewService.getDiffPreview",
   )(function* (input) {
@@ -146,6 +168,7 @@ export const make = Effect.gen(function* () {
 
   return ReviewService.of({
     getBranchCommits,
+    getBlame,
     getDiffPreview,
     getDiffFileContents,
   });

@@ -32,6 +32,7 @@ const RIGHT_PANEL_KINDS = [
   "issue",
   "thread",
   "linked-thread",
+  "conflict",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -109,7 +110,9 @@ export type RightPanelSurface =
    */
   | ThreadSurface
   /** A linked environment's thread, read through `viaEnvironmentId`; it has no thread here. */
-  | LinkedThreadSurface;
+  | LinkedThreadSurface
+  /** A file with merge conflicts to resolve, from the repository root. */
+  | { id: `conflict:${string}`; kind: "conflict"; path: string };
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -187,7 +190,7 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
+      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "conflict"
     >,
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
@@ -223,6 +226,8 @@ interface RightPanelStoreState {
     },
   ) => void;
   openIssue: (ref: ScopedThreadRef, target: IssueSurfaceTarget) => void;
+  /** Opens the conflict resolver for a conflicted file, from the repository root. */
+  openConflict: (ref: ScopedThreadRef, path: string) => void;
   setPullRequestDetailTab: (
     ref: ScopedThreadRef,
     surfaceId: string,
@@ -244,6 +249,8 @@ interface RightPanelStoreState {
   revealSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfaces: (ref: ScopedThreadRef, surfaceIds: readonly string[]) => void;
+  /** Points open file tabs at a renamed file or folder (its files included). */
+  renameFileSurfaces: (ref: ScopedThreadRef, fromPath: string, toPath: string) => void;
   closeOtherSurfaces: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfacesToRight: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeAllSurfaces: (ref: ScopedThreadRef) => void;
@@ -263,7 +270,7 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
+      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "conflict"
     >,
   ) => void;
   setThreadPanelOpen: (
@@ -289,7 +296,14 @@ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
 const singletonSurface = (
   kind: Exclude<
     RightPanelKind,
-    "file" | "preview" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
+    | "file"
+    | "preview"
+    | "terminal"
+    | "pull-request"
+    | "issue"
+    | "thread"
+    | "linked-thread"
+    | "conflict"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -962,6 +976,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
+      openConflict: (ref, path) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, { id: `conflict:${path}`, kind: "conflict", path }),
+          ),
+        ),
       openIssue: (ref, target) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
@@ -1199,6 +1219,35 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           }),
         );
       },
+      renameFileSurfaces: (ref, fromPath, toPath) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const renamed = (path: string) =>
+              path === fromPath
+                ? toPath
+                : path.startsWith(`${fromPath}/`)
+                  ? `${toPath}${path.slice(fromPath.length)}`
+                  : null;
+            const ids = new Map<string, string>();
+            const surfaces = current.surfaces.map((surface) => {
+              if (surface.kind !== "file" || surface.attachment !== undefined) return surface;
+              const relativePath = renamed(surface.relativePath);
+              if (relativePath === null) return surface;
+              const next = fileSurface(relativePath, surface.revealLine, surface.revealRequestId);
+              ids.set(surface.id, next.id);
+              return next;
+            });
+            if (ids.size === 0) return current;
+            return {
+              ...current,
+              surfaces,
+              activeSurfaceId:
+                current.activeSurfaceId === null
+                  ? null
+                  : (ids.get(current.activeSurfaceId) ?? current.activeSurfaceId),
+            };
+          }),
+        ),
       closeOtherSurfaces: (ref, surfaceId) =>
         set((state) =>
           closeAction(state, scopedThreadKey(ref), (current) => {

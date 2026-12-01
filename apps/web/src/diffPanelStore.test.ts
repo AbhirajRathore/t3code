@@ -149,4 +149,26 @@ describe("diffPanelStore", () => {
     store.selectTurnRepository(ref, RunId.make("run-2"), null);
     expect(selection()).not.toHaveProperty("repository");
   });
+
+  it("scrolls working-tree and commit diffs to a requested file, again on each request", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const store = useDiffPanelStore.getState();
+    const selection = () => useDiffPanelStore.getState().byThreadKey[scopedThreadKey(ref)];
+    store.selectBranchBaseRef(ref, "main");
+    store.selectWorkingTreeFile(ref, "src/a.ts");
+    expect(selection()).toEqual({ kind: "unstaged", filePath: "src/a.ts", revealRequestId: 1 });
+    store.selectWorkingTreeFile(ref, "src/a.ts");
+    expect(selection()).toMatchObject({ filePath: "src/a.ts", revealRequestId: 2 });
+    store.selectCommit(ref, "abc123", "src/b.ts");
+    expect(selection()).toEqual({
+      kind: "commit",
+      sha: "abc123",
+      // The branch base chosen before the working-tree view is kept.
+      baseRef: "main",
+      filePath: "src/b.ts",
+      revealRequestId: 3,
+    });
+    store.selectCommit(ref, "def456");
+    expect(selection()).toEqual({ kind: "commit", sha: "def456", baseRef: "main" });
+  });
 });

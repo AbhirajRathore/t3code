@@ -51,11 +51,29 @@ vi.mock("~/fileContextMenu", () => ({
 const downloadFile = vi.fn();
 vi.mock("./useFileDownload", () => ({ useFileDownload: () => downloadFile }));
 vi.mock("~/hooks/useWorkspaceMutationRefresh", () => ({ useWorkspaceMutationRefresh: () => {} }));
+const removeEntries = vi.fn((_paths: ReadonlyArray<string>) => Promise.resolve(false));
+vi.mock("./useWorkspaceEntryActions", () => ({
+  useWorkspaceEntryActions: (input: { readonly config: unknown }) => ({
+    enabled: input.config !== undefined,
+    changeCount: 0,
+    create: () => Promise.resolve(false),
+    rename: () => Promise.resolve(false),
+    remove: removeEntries,
+  }),
+}));
 
 function findTreeRow(path: string): HTMLElement | null {
   for (const host of document.querySelectorAll("*")) {
     const row = host.shadowRoot?.querySelector<HTMLElement>(`[data-item-path="${path}"]`);
     if (row) return row;
+  }
+  return null;
+}
+
+function findRenameInput(): HTMLInputElement | null {
+  for (const host of document.querySelectorAll("*")) {
+    const input = host.shadowRoot?.querySelector<HTMLInputElement>("[data-item-rename-input]");
+    if (input) return input;
   }
   return null;
 }
@@ -353,6 +371,53 @@ describe("FileBrowserPanel", () => {
     (search.element() as HTMLElement).blur();
     dispatchPreviewAction("find");
     await expect.element(search).toHaveFocus();
+  });
+
+  it("Delete and mod+backspace edit the inline rename box instead of deleting the row", async () => {
+    removeEntries.mockClear();
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+        entryActions={{ threadRef: null, trashAvailable: true }}
+      />,
+    );
+    await vi.waitFor(() => expect(findTreeRow("README.md")).not.toBeNull());
+    findTreeRow("README.md")!.click();
+    findTreeRow("README.md")!.focus();
+    await userEvent.keyboard("{F2}");
+    const renameInput = await vi.waitFor(() => {
+      const input = findRenameInput();
+      expect(input).not.toBeNull();
+      return input!;
+    });
+    const keydowns: KeyboardEvent[] = [];
+    renameInput.addEventListener("keydown", (event) => keydowns.push(event));
+
+    const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    await userEvent.keyboard("{Home}{Delete}");
+    expect(renameInput.value).toBe("EADME.md");
+    await userEvent.keyboard(`{End}{${modifier}>}{Backspace}{/${modifier}}`);
+    expect(keydowns.map((event) => [event.key, event.defaultPrevented])).toEqual([
+      ["Home", false],
+      ["Delete", false],
+      ["End", false],
+      [modifier, false],
+      ["Backspace", false],
+    ]);
+    expect(removeEntries).not.toHaveBeenCalled();
+
+    // Outside the rename box, the same key still deletes the selected row.
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(findRenameInput()).toBeNull());
+    findTreeRow("README.md")!.focus();
+    await userEvent.keyboard("{Delete}");
+    expect(removeEntries).toHaveBeenCalledExactlyOnceWith(["README.md"]);
   });
 
   it("Escape in the file search clears it without closing the panel sheet", async () => {

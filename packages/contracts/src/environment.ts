@@ -100,6 +100,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   pullRequests: Schema.optionalKey(Schema.Boolean),
   pullRequestChecks: Schema.optionalKey(Schema.Boolean),
   issues: Schema.optionalKey(Schema.Boolean),
+  /** Serves `projects.createEntry`, `projects.renameEntry`, and `projects.deleteEntries`. */
+  workspaceEntryChanges: Schema.optionalKey(Schema.Boolean),
+  /** `projects.deleteEntries` can move entries to this machine's trash. */
+  workspaceTrash: Schema.optionalKey(Schema.Boolean),
   /** Side chats: hidden `lineage.sideChat` forks. Older servers ignore the fork flag. */
   sideChats: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),

@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { GitRefName, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { GitRefName, NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { GitCommandError } from "./git.ts";
 import { VcsError } from "./vcs.ts";
 
@@ -46,8 +46,47 @@ export const ReviewBranchCommitsInput = Schema.Struct({
   baseRef: Schema.optional(GitRefName),
   // "history" is the checked-out branch's recent commits. Absent means commits ahead of the base.
   scope: Schema.optional(Schema.Literals(["branch", "history"])),
+  /** History only: the commits that changed this file, following it across renames. */
+  path: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
+  /** History only: commits to skip, to read the page after an earlier one. */
+  skip: Schema.optional(NonNegativeInt),
 });
 export type ReviewBranchCommitsInput = typeof ReviewBranchCommitsInput.Type;
+
+export const ReviewBlameInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  path: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+});
+export type ReviewBlameInput = typeof ReviewBlameInput.Type;
+
+/** Consecutive lines last changed by one commit. */
+export const ReviewBlameRange = Schema.Struct({
+  startLine: PositiveInt,
+  lineCount: PositiveInt,
+  sha: Schema.String,
+});
+export type ReviewBlameRange = typeof ReviewBlameRange.Type;
+
+export const ReviewBlameCommit = Schema.Struct({
+  sha: Schema.String,
+  author: Schema.String,
+  /** ISO 8601. */
+  authorTime: Schema.String,
+  summary: Schema.String,
+  /** Lines changed in the working tree and not committed yet. */
+  uncommitted: Schema.Boolean,
+  /** The file's name in this commit, from the repository root; older commits may use an old name. */
+  path: Schema.optional(Schema.String),
+});
+export type ReviewBlameCommit = typeof ReviewBlameCommit.Type;
+
+export const ReviewBlameResult = Schema.Struct({
+  ranges: Schema.Array(ReviewBlameRange),
+  commits: Schema.Array(ReviewBlameCommit),
+  /** The file was too large to blame in full; ranges cover its start. */
+  truncated: Schema.Boolean,
+});
+export type ReviewBlameResult = typeof ReviewBlameResult.Type;
 
 export const ReviewBranchCommitsResult = Schema.Struct({
   commits: Schema.Array(
@@ -57,6 +96,8 @@ export const ReviewBranchCommitsResult = Schema.Struct({
       committedAt: Schema.String,
       parents: Schema.optional(Schema.Array(Schema.String)),
       decorations: Schema.optional(Schema.Array(Schema.String)),
+      /** A file's history only: its name in this commit, from the repository root. */
+      path: Schema.optional(Schema.String),
     }),
   ),
   truncated: Schema.Boolean,

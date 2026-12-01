@@ -20,34 +20,19 @@ describe("resolveWorkspacePresentation", () => {
 });
 
 describe("ideLayoutHidesThreadSidebar", () => {
-  it("hides the left thread list only on a thread route in IDE layout", () => {
+  it("hides the left thread list only while the agent dock shows it", () => {
+    expect(ideLayoutHidesThreadSidebar({ threadListDocked: true, pathname: "/env/thread" })).toBe(
+      true,
+    );
+    // Narrow windows, side chats, and loading or missing threads render no dock.
+    expect(ideLayoutHidesThreadSidebar({ threadListDocked: false, pathname: "/env/thread" })).toBe(
+      false,
+    );
     expect(
-      ideLayoutHidesThreadSidebar({
-        mode: "ide",
-        pathname: "/env/thread",
-        threadRoute: true,
-      }),
-    ).toBe(true);
-    expect(
-      ideLayoutHidesThreadSidebar({
-        mode: "chat",
-        pathname: "/env/thread",
-        threadRoute: true,
-      }),
+      ideLayoutHidesThreadSidebar({ threadListDocked: true, pathname: "/settings/appearance" }),
     ).toBe(false);
     expect(
-      ideLayoutHidesThreadSidebar({
-        mode: "ide",
-        pathname: "/settings/appearance",
-        threadRoute: false,
-      }),
-    ).toBe(false);
-    expect(
-      ideLayoutHidesThreadSidebar({
-        mode: "ide",
-        pathname: "/pull-requests",
-        threadRoute: false,
-      }),
+      ideLayoutHidesThreadSidebar({ threadListDocked: true, pathname: "/pull-requests" }),
     ).toBe(false);
   });
 });

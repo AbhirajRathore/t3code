@@ -19,6 +19,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 
 import {
   createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
 } from "./runtime.ts";
@@ -354,6 +355,31 @@ export function createVcsEnvironmentAtoms<R, E>(
             },
           ),
         ),
+    }),
+    readConflict: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:vcs:read-conflict",
+      tag: WS_METHODS.vcsReadConflict,
+      staleTimeMs: 0,
+    }),
+    resolveConflict: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:resolve-conflict",
+      tag: WS_METHODS.vcsResolveConflict,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+    }),
+    continueOperation: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:continue-operation",
+      tag: WS_METHODS.vcsContinueOperation,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+      onSettled: invalidateRefs,
+    }),
+    abortOperation: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:abort-operation",
+      tag: WS_METHODS.vcsAbortOperation,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+      onSettled: invalidateRefs,
     }),
     pull: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:pull",

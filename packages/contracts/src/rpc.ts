@@ -174,6 +174,12 @@ import {
   GitPreparePullRequestThreadInput,
   GitPreparePullRequestThreadResult,
   VcsPullInput,
+  VcsOperationInput,
+  VcsOperationResult,
+  VcsReadConflictInput,
+  VcsReadConflictResult,
+  VcsResolveConflictInput,
+  VcsResolveConflictResult,
   GitPullRequestRefInput,
   VcsPullResult,
   VcsRemoveWorktreeInput,
@@ -188,6 +194,8 @@ import {
 import {
   ReviewBranchCommitsInput,
   ReviewBranchCommitsResult,
+  ReviewBlameInput,
+  ReviewBlameResult,
   ReviewDiffFileContentsInput,
   ReviewDiffFileContentsResult,
   ReviewDiffPreviewError,
@@ -326,6 +334,13 @@ import {
   ProjectWriteFileError,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
+  ProjectCreateEntryInput,
+  ProjectCreateEntryResult,
+  ProjectDeleteEntriesInput,
+  ProjectDeleteEntriesResult,
+  ProjectFileEntryError,
+  ProjectRenameEntryInput,
+  ProjectRenameEntryResult,
 } from "./project.ts";
 import {
   TerminalAttachInput,
@@ -509,6 +524,9 @@ export const WS_METHODS = {
   projectsSearchContents: "projects.searchContents",
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
+  projectsCreateEntry: "projects.createEntry",
+  projectsRenameEntry: "projects.renameEntry",
+  projectsDeleteEntries: "projects.deleteEntries",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
@@ -556,6 +574,10 @@ export const WS_METHODS = {
   providerInstallRemove: "provider.install.remove",
 
   vcsPull: "vcs.pull",
+  vcsReadConflict: "vcs.readConflict",
+  vcsResolveConflict: "vcs.resolveConflict",
+  vcsContinueOperation: "vcs.continueOperation",
+  vcsAbortOperation: "vcs.abortOperation",
   vcsRefreshStatus: "vcs.refreshStatus",
   vcsListRefs: "vcs.listRefs",
   vcsCreateWorktree: "vcs.createWorktree",
@@ -569,6 +591,7 @@ export const WS_METHODS = {
   gitPreparePullRequestThread: "git.preparePullRequestThread",
 
   reviewGetBranchCommits: "review.getBranchCommits",
+  reviewGetBlame: "review.getBlame",
   reviewGetDiffPreview: "review.getDiffPreview",
   reviewGetDiffFileContents: "review.getDiffFileContents",
 
@@ -1750,6 +1773,24 @@ const WsProjectsWriteFileRpc = Rpc.make(WS_METHODS.projectsWriteFile, {
   error: Schema.Union([ProjectWriteFileError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsCreateEntryRpc = Rpc.make(WS_METHODS.projectsCreateEntry, {
+  payload: ProjectCreateEntryInput,
+  success: ProjectCreateEntryResult,
+  error: Schema.Union([ProjectFileEntryError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectsRenameEntryRpc = Rpc.make(WS_METHODS.projectsRenameEntry, {
+  payload: ProjectRenameEntryInput,
+  success: ProjectRenameEntryResult,
+  error: Schema.Union([ProjectFileEntryError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectsDeleteEntriesRpc = Rpc.make(WS_METHODS.projectsDeleteEntries, {
+  payload: ProjectDeleteEntriesInput,
+  success: ProjectDeleteEntriesResult,
+  error: Schema.Union([ProjectFileEntryError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
   payload: ProjectMutation,
   success: Project,
@@ -2011,6 +2052,36 @@ const WsVcsSwitchRefRpc = Rpc.make(WS_METHODS.vcsSwitchRef, {
 const WsVcsInitRpc = Rpc.make(WS_METHODS.vcsInit, {
   payload: VcsInitInput,
   error: Schema.Union([VcsError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewGetBlameRpc = Rpc.make(WS_METHODS.reviewGetBlame, {
+  payload: ReviewBlameInput,
+  success: ReviewBlameResult,
+  error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
+});
+
+const WsVcsReadConflictRpc = Rpc.make(WS_METHODS.vcsReadConflict, {
+  payload: VcsReadConflictInput,
+  success: VcsReadConflictResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsVcsResolveConflictRpc = Rpc.make(WS_METHODS.vcsResolveConflict, {
+  payload: VcsResolveConflictInput,
+  success: VcsResolveConflictResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsVcsContinueOperationRpc = Rpc.make(WS_METHODS.vcsContinueOperation, {
+  payload: VcsOperationInput,
+  success: VcsOperationResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsVcsAbortOperationRpc = Rpc.make(WS_METHODS.vcsAbortOperation, {
+  payload: VcsOperationInput,
+  success: VcsOperationResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
 });
 
 const WsReviewGetBranchCommitsRpc = Rpc.make(WS_METHODS.reviewGetBranchCommits, {
@@ -2736,6 +2807,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsCreateNewRpc,
   WsProjectsCreateFromThreadRpc,
   WsProjectsWriteFileRpc,
+  WsProjectsCreateEntryRpc,
+  WsProjectsRenameEntryRpc,
+  WsProjectsDeleteEntriesRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
@@ -2776,6 +2850,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsSwitchRefRpc,
   WsVcsInitRpc,
   WsReviewGetBranchCommitsRpc,
+  WsReviewGetBlameRpc,
+  WsVcsReadConflictRpc,
+  WsVcsResolveConflictRpc,
+  WsVcsContinueOperationRpc,
+  WsVcsAbortOperationRpc,
   WsReviewGetDiffPreviewRpc,
   WsReviewGetDiffFileContentsRpc,
   WsTerminalOpenRpc,

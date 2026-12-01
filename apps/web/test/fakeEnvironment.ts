@@ -21,6 +21,7 @@ import {
   TurnItemId,
   WS_METHODS,
   WsRpcGroup,
+  type VcsStatusLocalResult,
   type VcsStatusStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -72,6 +73,8 @@ const descriptor = {
     sideChats: true,
     freshContext: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
+    workspaceEntryChanges: true,
+    workspaceTrash: true,
   },
 };
 const auth = {
@@ -247,6 +250,8 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  /** Its own checkout, so per-folder subscriptions such as git status are this thread's alone. */
+  readonly worktreePath?: string;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -331,7 +336,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: "main",
-    worktreePath: null,
+    worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
@@ -715,6 +720,35 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
       if (previous) handlers[method] = previous;
       else delete handlers[method];
     },
+  };
+}
+
+/**
+ * Answers the git status subscription with `local`, until disposed. `update` sends a later local
+ * status to every open subscription, and new subscriptions start from the newest one.
+ */
+export function answerVcsLocalStatus(local: VcsStatusLocalResult) {
+  let latest = local;
+  const queues = new Set<Queue.Queue<VcsStatusStreamEvent>>();
+  const answer = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
+    subscribe<VcsStatusStreamEvent>(
+      [{ _tag: "snapshot", local: latest, remote: null }],
+      (queue) => {
+        queues.add(queue);
+        return () => queues.delete(queue);
+      },
+    ),
+  );
+  return {
+    update: async (next: VcsStatusLocalResult) => {
+      latest = next;
+      await Promise.all(
+        [...queues].map((queue) =>
+          Effect.runPromise(Queue.offer(queue, { _tag: "localUpdated", local: next })),
+        ),
+      );
+    },
+    [Symbol.dispose]: () => answer[Symbol.dispose](),
   };
 }
 

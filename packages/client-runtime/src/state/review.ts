@@ -116,6 +116,11 @@ export function createReviewEnvironmentAtoms<R, E>(
       tag: WS_METHODS.reviewGetBranchCommits,
       staleTimeMs: 5_000,
     }),
+    blame: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:review:blame",
+      tag: WS_METHODS.reviewGetBlame,
+      staleTimeMs: 5_000,
+    }),
     diffPreview,
     diffFilePatch: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:review:diff-file-patch",

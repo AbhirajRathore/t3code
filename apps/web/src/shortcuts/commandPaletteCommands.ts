@@ -7,6 +7,10 @@ import {
   useCommandPaletteStore,
 } from "../commandPaletteStore";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
+import {
+  dispatchIdeWorkbenchAction,
+  isIdeWorkbenchMounted,
+} from "../components/chat/ideWorkbenchBus";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
 import { toastManager } from "../components/ui/toast";
@@ -105,7 +109,14 @@ export function installCommandPaletteCommands(
       },
       "commandPalette.toggle": toggleOverlay("commandPalette.toggle"),
       "filePicker.toggle": toggleOverlay("filePicker.toggle"),
-      "projectSearch.toggle": toggleOverlay("projectSearch.toggle"),
+      "projectSearch.toggle": (event) => {
+        // The IDE workbench has a Search side bar; send the shortcut there instead of the dialog.
+        if (!isIdeWorkbenchMounted()) return toggleOverlay("projectSearch.toggle")(event);
+        consume(event);
+        if (event.repeat) return;
+        dispatchCommandPalette({ _tag: "SetOpen", open: false });
+        dispatchIdeWorkbenchAction({ type: "focus-search" });
+      },
     },
     {
       ...options,

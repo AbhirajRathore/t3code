@@ -794,10 +794,9 @@ export default function ChatView(props: ChatViewProps) {
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+  // The setter doubles as the status bar's ref: it is stable, so React attaches it once
+  // instead of detaching and re-attaching (and re-rendering ChatView) on every render.
   const [ideStatusHost, setIdeStatusHost] = useState<HTMLDivElement | null>(null);
-  const onIdeStatusHost = (node: HTMLDivElement | null, _mounted: boolean) => {
-    setIdeStatusHost((current) => (current === node ? current : node));
-  };
   const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
     useState<TerminalLaunchContext | null>(null);
@@ -4398,6 +4397,12 @@ export default function ChatView(props: ChatViewProps) {
       {ideLayout ? (
         <IdeWorkbench
           browserAvailable={canOperatePreview && browserAvailable}
+          pullRequestsAvailable={supportsPullRequests}
+          issuesAvailable={serverConfig?.environment.capabilities.issues === true}
+          workspaceEntryChanges={
+            serverConfig?.environment.capabilities.workspaceEntryChanges === true
+          }
+          workspaceTrash={serverConfig?.environment.capabilities.workspaceTrash === true}
           cwd={activeWorkspaceRoot ?? null}
           diffAvailable={diffAvailable}
           environmentId={activeThread.environmentId}
@@ -4408,8 +4413,9 @@ export default function ChatView(props: ChatViewProps) {
           projectName={activeProject?.title ?? null}
           {...(activeProject?.id ? { projectId: activeProject.id } : {})}
           threadId={activeThread.id}
+          threadRef={activeThreadRef ?? null}
           selectedPath={selectedEditorPath}
-          onStatusHost={onIdeStatusHost}
+          onStatusHost={setIdeStatusHost}
           terminal={terminalDrawers}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           workspaceMutationId={workspaceMutationId}

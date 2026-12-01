@@ -2,7 +2,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { AuthFilesystemReadScope, type ProjectContentMatch } from "@t3tools/contracts";
 
 import { T, useGT, useMessages } from "gt-react";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { useActiveProjectTarget, type ActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
 import { useRenderedAppearance, useTheme } from "~/hooks/useTheme";
@@ -14,67 +14,16 @@ import { readEnvironmentScope } from "~/state/session";
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { CommandPaletteContent } from "../CommandPaletteContent";
 import { ScrollArea } from "../ui/scroll-area";
-import { Toggle } from "../ui/toggle";
+import {
+  groupMatches,
+  SearchOptionButton,
+  splitPath,
+  VISIBLE_MATCH_WINDOW,
+} from "./contentSearchResults";
 import { HighlightedSearchLine } from "./HighlightedSearchLine";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ProjectContentSearchDialogProps {
   readonly onOpenChange: (open: boolean) => void;
-}
-
-/** Syntax-highlighting all 500 result rows at once stalls the UI. */
-const VISIBLE_MATCH_WINDOW = 100;
-
-interface MatchGroup {
-  readonly path: string;
-  readonly matches: ReadonlyArray<ProjectContentMatch & { readonly resultIndex: number }>;
-}
-
-function splitPath(path: string): { readonly name: string; readonly directory: string } {
-  const separator = path.lastIndexOf("/");
-  return separator === -1
-    ? { name: path, directory: "" }
-    : { name: path.slice(separator + 1), directory: path.slice(0, separator) };
-}
-
-function groupMatches(matches: ReadonlyArray<ProjectContentMatch>): MatchGroup[] {
-  const groups = new Map<string, Array<ProjectContentMatch & { readonly resultIndex: number }>>();
-  matches.forEach((match, resultIndex) => {
-    const group = groups.get(match.path);
-    const indexedMatch = { ...match, resultIndex };
-    if (group) {
-      group.push(indexedMatch);
-    } else {
-      groups.set(match.path, [indexedMatch]);
-    }
-  });
-  return [...groups].map(([path, groupedMatches]) => ({ path, matches: groupedMatches }));
-}
-
-function SearchOptionButton(props: {
-  readonly active: boolean;
-  readonly disabled: boolean;
-  readonly label: string;
-  readonly onClick: () => void;
-  readonly children: ReactNode;
-}) {
-  return (
-    <SharedTooltipTrigger
-      render={
-        <Toggle
-          aria-label={props.label}
-          disabled={props.disabled}
-          pressed={props.active}
-          size="segmented"
-          variant="segmented"
-          onClick={props.onClick}
-        />
-      }
-      label={props.label}
-    >
-      <span className="font-mono">{props.children}</span>
-    </SharedTooltipTrigger>
-  );
 }
 
 function EmptyContentSearchDialog() {
