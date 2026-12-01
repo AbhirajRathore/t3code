@@ -131,6 +131,7 @@ import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewG
 import * as IssueService from "./issue/IssueService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
+import * as WebPush from "./push/WebPush.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as RelayClient from "@t3tools/shared/relayClient";
@@ -949,6 +950,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),
   Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
   Layer.mock(RelayClient.RelayClient)({}),
+  Layer.mock(WebPush.WebPush)({}),
   Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
@@ -3398,6 +3400,119 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
     assert.deepEqual(
       refused.map((error) => error._tag),
       Array.from({ length: 3 }, () => "EnvironmentAuthorizationError"),
+    );
+    assert.deepEqual(calls, []);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+const webPushTags = [
+  WS_METHODS.webPushGetConfig,
+  WS_METHODS.webPushRegister,
+  WS_METHODS.webPushUnregister,
+  WS_METHODS.webPushSendTest,
+] as const;
+const webPushRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      (typeof webPushTags)[number]
+    > => !(webPushTags as ReadonlyArray<string>).includes(tag),
+  ),
+);
+
+/** A client for the Web Push RPCs whose session holds `scopes`; `calls` records what reached the service. */
+const makeWebPushClient = Effect.fn("test.makeWebPushClient")(function* (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+  calls: Array<unknown>,
+) {
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServices,
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+    Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    Layer.mock(WebPush.WebPush)({
+      getConfig: Effect.sync(() => calls.push("getConfig")).pipe(
+        Effect.as({ vapidPublicKey: "vapid-public-key" }),
+      ),
+      register: (sessionId, input) =>
+        Effect.sync(() => void calls.push({ register: input.endpoint, sessionId })),
+      unregister: (sessionId, input) =>
+        Effect.sync(() => void calls.push({ unregister: input.endpoint, sessionId })),
+      sendTest: (sessionId, input) =>
+        Effect.sync(() => calls.push({ sendTest: input.endpoint, sessionId })).pipe(
+          Effect.as({ status: "delivered" as const, httpStatus: 201 }),
+        ),
+    }),
+  );
+  return yield* RpcTest.makeClient(webPushRpcs).pipe(
+    Effect.provide(
+      layerWsRpc(
+        {
+          sessionId: AuthSessionId.make("web-push-test"),
+          subject: "web-push-test",
+          method: "browser-session-cookie",
+          scopes: [...scopes],
+        },
+        {},
+        yield* ServerBrowser.ServerBrowser,
+        () => Effect.void,
+        { secretReferences: true },
+      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+    ),
+  );
+});
+
+it.effect("Web Push RPCs act for the caller's session", () =>
+  Effect.gen(function* () {
+    const calls: Array<unknown> = [];
+    const client = yield* makeWebPushClient([AuthOrchestrationReadScope], calls);
+    const endpoint = "https://web.push.apple.com/device-token";
+
+    assert.deepEqual(yield* client[WS_METHODS.webPushGetConfig]({}), {
+      vapidPublicKey: "vapid-public-key",
+    });
+    yield* client[WS_METHODS.webPushRegister]({ endpoint, keys: { p256dh: "key", auth: "auth" } });
+    assert.deepEqual(
+      yield* client[WS_METHODS.webPushSendTest]({ endpoint, title: "Test", body: "" }),
+      { status: "delivered", httpStatus: 201 },
+    );
+    yield* client[WS_METHODS.webPushUnregister]({ endpoint });
+
+    assert.deepEqual(calls, [
+      "getConfig",
+      { register: endpoint, sessionId: "web-push-test" },
+      { sendTest: endpoint, sessionId: "web-push-test" },
+      { unregister: endpoint, sessionId: "web-push-test" },
+    ]);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("a session that cannot read threads cannot use Web Push", () =>
+  Effect.gen(function* () {
+    const calls: Array<unknown> = [];
+    const client = yield* makeWebPushClient([AuthAccessReadScope], calls);
+    const endpoint = "https://web.push.apple.com/device-token";
+
+    const refused = yield* Effect.all([
+      client[WS_METHODS.webPushGetConfig]({}).pipe(Effect.flip),
+      client[WS_METHODS.webPushRegister]({
+        endpoint,
+        keys: { p256dh: "key", auth: "auth" },
+      }).pipe(Effect.flip),
+      client[WS_METHODS.webPushUnregister]({ endpoint }).pipe(Effect.flip),
+      client[WS_METHODS.webPushSendTest]({ endpoint, title: "Test", body: "" }).pipe(Effect.flip),
+    ]);
+    assert.deepEqual(
+      refused.map((error) => error._tag),
+      Array.from({ length: 4 }, () => "EnvironmentAuthorizationError"),
     );
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),

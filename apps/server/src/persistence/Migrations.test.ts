@@ -17,9 +17,12 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
+import { forkMigrationManifest } from "./ForkMigrations.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
+// Fork migrations run after upstream's in the same upgrade.
+const upgradeSteps = [...v2Migrations, ...forkMigrationManifest];
 const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
 
 const history = Effect.gen(function* () {
@@ -110,7 +113,7 @@ describe("runMigrations", () => {
       );
       assert.deepStrictEqual(
         steps,
-        v2Migrations.map((_, index) => ({ current: index + 1, total: v2Migrations.length })),
+        upgradeSteps.map((_, index) => ({ current: index + 1, total: upgradeSteps.length })),
       );
       assert.deepStrictEqual(loggedSteps, steps);
       assert.isNull(yield* Ref.get(current));

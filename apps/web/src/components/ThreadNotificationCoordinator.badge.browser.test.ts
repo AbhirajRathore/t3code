@@ -1,5 +1,6 @@
 import type { AnyRouter } from "@tanstack/react-router";
 import { EnvironmentId } from "@t3tools/contracts";
+import { threadNotificationTag } from "@t3tools/shared/threadNotificationTag";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -19,7 +20,12 @@ const state = vi.hoisted(() => ({
   unlock: vi.fn(),
   badge: vi.fn(),
   settingsListeners: new Set<() => void>(),
+  webPushActive: false,
 }));
+const primaryEnvironmentIdAtom = await vi.hoisted(async () => {
+  const { Atom } = await import("effect/reactivity");
+  return Atom.make<string | null>(null).pipe(Atom.keepAlive);
+});
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
   return {
@@ -60,7 +66,7 @@ vi.mock(import("../state/threads"), async (original) => {
     ...actual,
     environmentThreadShells: {
       ...actual.environmentThreadShells,
-      pendingSubagentRequestsAtom: (() => noRequestsAtom) as never,
+      pendingSubagentRequestsAtom: (() => subagentRequestsAtom) as never,
       get delegatedUnderParentAtom() {
         return noDelegatedAtom as never;
       },
@@ -85,12 +91,21 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   setNotificationBadge: state.badge,
 }));
 
+vi.mock(import("../notifications/webPushClient"), async (original) => ({
+  ...(await original()),
+  isWebPushDeliveringHere: () => state.webPushActive,
+}));
+vi.mock(import("../state/primaryEnvironment"), async (original) => ({
+  ...(await original()),
+  primaryEnvironmentIdAtom: primaryEnvironmentIdAtom as never,
+}));
+
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
-const noRequestsAtom = Atom.make(new Map());
+const subagentRequestsAtom = Atom.make<ReadonlyMap<string, string>>(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
 
@@ -117,6 +132,8 @@ const thread = {
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   pendingRequestId: "request-1",
+  pendingGuestMessageCount: 0,
+  lastErrorClass: null as string | null,
   session: null as { status: string } | null,
   latestTurn: { turnId: "turn", state: "running", completedAt: null as string | null },
 };
@@ -159,6 +176,8 @@ function toV2ThreadShell(input: typeof thread) {
       : input.hasPendingApprovals
         ? { id: input.pendingRequestId, kind: "command", createdAt: SHELL_NOW }
         : null,
+    pendingGuestMessageCount: input.pendingGuestMessageCount,
+    lastErrorClass: input.lastErrorClass,
     latestVisibleMessage: null,
     latestUserMessageAt: null,
     hasActionableProposedPlan: false,
@@ -199,6 +218,7 @@ function setup() {
   stack.defer(() => testRegistry.dispose());
   state.mode = "notifications";
   state.inApp = false;
+  state.webPushActive = false;
   state.settingsListeners.clear();
   registry.set(environmentIdsAtom, ["one", "two"]);
   state.shells.set("one", shell());
@@ -292,6 +312,73 @@ it("presents completion notifications and sound as soon as the shell completes",
   );
   expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["Thread completed"]);
   expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
+});
+
+it("leaves the primary environment's system notifications to Web Push but keeps their sound", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.webPushActive = true;
+  registry.set(primaryEnvironmentIdAtom, "one");
+  app.start();
+  const completed = (turnId: string, completedAt: string) =>
+    shell({ latestTurn: { turnId, state: "completed", completedAt } });
+  const tags = () => TestNotification.sent.map(({ tag }) => tag);
+  state.shells.set("one", completed("turn", "2026-09-13T07:00:01.000Z"));
+  state.shells.set("two", completed("turn", "2026-09-13T07:00:01.000Z"));
+  expect(tags()).toEqual([threadNotificationTag("two", "thread")]);
+  expect(state.sound).toHaveBeenCalledTimes(2);
+
+  // Turning push off on this device brings the primary's notifications back.
+  state.webPushActive = false;
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "next", state: "running", completedAt: null } }),
+  );
+  state.shells.set("one", completed("next", "2026-09-13T07:00:05.000Z"));
+  expect(tags()).toEqual([
+    threadNotificationTag("two", "thread"),
+    threadNotificationTag("one", "thread"),
+  ]);
+});
+
+it("keeps the primary environment's system notifications that Web Push does not send", async () => {
+  await using app = setup();
+  state.webPushActive = true;
+  registry.set(primaryEnvironmentIdAtom, "one");
+  app.start();
+  // The task request below reaches the same thread in the other environment too.
+  const titles = () =>
+    TestNotification.sent
+      .filter(({ tag }) => tag === threadNotificationTag("one", "thread"))
+      .map(({ title }) => title);
+  const failed = (lastErrorClass: string | null) =>
+    shell({
+      latestTurn: { turnId: "turn", state: "error", completedAt: "2026-09-13T07:00:01.000Z" },
+      lastErrorClass,
+    });
+
+  // Pushed: the thread's own approval and question, and a failure.
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  state.shells.set("one", shell());
+  state.shells.set("one", shell({ hasPendingUserInput: true, pendingRequestId: "request-2" }));
+  state.shells.set("one", shell());
+  state.shells.set("one", failed(null));
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "next", state: "running", completedAt: null } }),
+  );
+  expect(titles()).toEqual([]);
+
+  // Never pushed: a guest's message, a usage limit, and a task's request shown on its parent.
+  state.shells.set("one", shell({ pendingGuestMessageCount: 1 }));
+  state.shells.set("one", shell());
+  state.shells.set("one", failed("usage_limit"));
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "next", state: "running", completedAt: null } }),
+  );
+  registry.set(subagentRequestsAtom, new Map([["thread", "approval"]]));
+  expect(titles()).toEqual(["Guest request", "Usage limit reached", "Approval needed"]);
 });
 
 it.each([

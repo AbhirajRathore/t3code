@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-const mocks = vi.hoisted(() => ({ showBootError: vi.fn().mockName("showBootError") }));
+const mocks = vi.hoisted(() => ({
+  showBootError: vi.fn().mockName("showBootError"),
+  bufferServiceWorkerMessages: vi.fn().mockName("bufferServiceWorkerMessages"),
+  bufferingWhenMainLoaded: false,
+}));
 
 vi.mock("./lib/bootError", () => ({ showBootError: mocks.showBootError }));
+vi.mock("./notifications/earlyServiceWorkerMessages", () => ({
+  bufferServiceWorkerMessages: mocks.bufferServiceWorkerMessages,
+}));
 
 // Mirrors Vite's build preload helper when main's CSS or JS chunk fails to load.
 vi.mock("./main", () => {
+  mocks.bufferingWhenMainLoaded = mocks.bufferServiceWorkerMessages.mock.calls.length > 0;
   const error = new TypeError("Failed to fetch dynamically imported module: /assets/main.js");
   const event = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
     payload: error,
@@ -35,6 +43,8 @@ function createStorageStub(initial: Record<string, string> = {}): Storage {
 async function bootWithFailingMainChunk(storage: Storage) {
   vi.resetModules();
   mocks.showBootError.mockClear();
+  mocks.bufferServiceWorkerMessages.mockClear();
+  mocks.bufferingWhenMainLoaded = false;
   const reload = vi.fn().mockName("location.reload");
   vi.stubGlobal(
     "window",
@@ -64,5 +74,12 @@ describe("bootstrap", () => {
 
     expect(reload).not.toHaveBeenCalled();
     expect(showBootError).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps notification taps that arrive before the app chunk loads", async () => {
+    await bootWithFailingMainChunk(createStorageStub());
+
+    expect(mocks.bufferServiceWorkerMessages).toHaveBeenCalledTimes(1);
+    expect(mocks.bufferingWhenMainLoaded).toBe(true);
   });
 });

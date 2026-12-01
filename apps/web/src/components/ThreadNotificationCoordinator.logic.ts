@@ -3,6 +3,8 @@ import {
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 
+import type { SidebarThreadStatus } from "./Sidebar.logic";
+
 export type ThreadNotificationKind = "input" | "completion";
 
 export interface ThreadNotificationObservation {
@@ -34,6 +36,29 @@ export function isSnoozedForNotification(
   if (completedAt === null) return false;
   if (thread.snoozedAt != null && completedAt < Date.parse(thread.snoozedAt)) return false;
   return effectiveSnoozed(thread, { now: new Date(completedAt).toISOString() });
+}
+
+/**
+ * Whether the primary server's Web Push sends this alert: completions, failures, and the requests
+ * a thread asks itself. Guest requests, usage limits (pushed as failures) and a task's request,
+ * which can come from a linked machine, keep the system alert; a pushed one has the same tag.
+ */
+export function isAlertPushed(
+  kind: ThreadNotificationKind,
+  status: SidebarThreadStatus,
+  thread: { readonly hasPendingApprovals: boolean; readonly hasPendingUserInput: boolean },
+): boolean {
+  if (kind === "completion") return true;
+  switch (status) {
+    case "failed":
+      return true;
+    case "approval":
+      return thread.hasPendingApprovals;
+    case "input":
+      return thread.hasPendingUserInput;
+    default:
+      return false;
+  }
 }
 
 export function createThreadNotificationGate<Key>(
