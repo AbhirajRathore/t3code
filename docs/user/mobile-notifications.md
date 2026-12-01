@@ -23,7 +23,7 @@ The web app can send a system notification when a thread finishes, fails, or nee
 3. In **Settings → General**, turn on **Phone notifications** and allow notifications when iOS asks.
 4. Tap **Send test notification** to check that one arrives.
 
-Other browsers that support web push, such as Chrome, Edge, and Firefox on a computer, can turn on **Phone notifications** the same way over HTTPS. A device that receives these notifications skips the matching system alerts from T3 Code while it is open, so they do not arrive twice.
+Other browsers that support web push, such as Chrome, Edge, and Firefox on a computer, can turn on **Phone notifications** the same way over HTTPS. A device that receives these notifications skips the matching system alerts from T3 Code while it is open, so they do not arrive twice. In Chrome, Edge, or Firefox on a computer, an alert that arrives while a T3 Code window is in front shows in the app instead; Safari, iPhone, and iPad always show the system notification.
 
 - **Privacy**: Notifications show the thread's title and what happened, never message or agent content. They travel through the browser maker's push service (Apple's for iPhone), so the host needs outbound internet access. The phone needs your tailnet only to open the thread, not to receive the notification.
 - **Who gets them**: Every device that turned on **Phone notifications** for this host. A device stops getting them when you turn the setting off there or [revoke its session](./remote-access.md#manage-or-revoke-access). Turning them on needs a session with the `orchestration:read` scope.

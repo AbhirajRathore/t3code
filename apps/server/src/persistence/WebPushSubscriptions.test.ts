@@ -96,12 +96,13 @@ describe("WebPushSubscriptionRepository", () => {
     }).pipe(Effect.provide(layer)),
   );
 
-  it.effect("removes subscriptions by endpoint and by the sessions that registered them", () =>
+  it.effect("removes subscriptions by owner and by the sessions that registered them", () =>
     Effect.gen(function* () {
       const repository = yield* WebPushSubscriptions.WebPushSubscriptionRepository;
+      const endpointB = "https://fcm.googleapis.com/b1";
       yield* repository.upsert(subscription("https://web.push.apple.com/a1"));
       yield* repository.upsert(subscription("https://web.push.apple.com/a2"));
-      yield* repository.upsert(subscription("https://fcm.googleapis.com/b1", sessionB));
+      yield* repository.upsert(subscription(endpointB, sessionB));
       yield* repository.upsert(
         subscription("https://fcm.googleapis.com/c1", AuthSessionId.make("session-c")),
       );
@@ -109,13 +110,42 @@ describe("WebPushSubscriptionRepository", () => {
       assert.strictEqual(yield* repository.removeBySessionIds([]), 0);
       assert.strictEqual(yield* repository.removeBySessionIds([sessionA]), 2);
       assert.strictEqual(yield* repository.removeBySessionIds([sessionA]), 0);
-      assert.isTrue(yield* repository.removeByEndpoint("https://fcm.googleapis.com/b1"));
-      assert.isFalse(yield* repository.removeByEndpoint("https://fcm.googleapis.com/b1"));
+      const owned = { endpoint: endpointB, authSessionId: sessionB };
+      assert.isFalse(yield* repository.removeOwned({ ...owned, authSessionId: sessionA }));
+      assert.isTrue(yield* repository.removeOwned(owned));
+      assert.isFalse(yield* repository.removeOwned(owned));
       assert.deepStrictEqual(
         (yield* repository.listAll()).map((row) => row.endpoint),
         ["https://fcm.googleapis.com/c1"],
       );
       assert.strictEqual(yield* repository.count(), 1);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps a row that was re-registered after it was read", () =>
+    Effect.gen(function* () {
+      const repository = yield* WebPushSubscriptions.WebPushSubscriptionRepository;
+      const endpoint = "https://web.push.apple.com/re-paired";
+      const registered = subscription(endpoint);
+      yield* repository.upsert(registered);
+      const read = Option.getOrThrow(yield* repository.getByEndpoint(endpoint));
+
+      // Each field a re-registration can change on its own.
+      for (const changed of [
+        { authSessionId: sessionB },
+        { vapidPublicKey: "vapid-key-2" },
+        { p256dh: "p256dh-new" },
+        { auth: "auth-new" },
+      ]) {
+        yield* repository.upsert({ ...registered, ...changed, at: reregisteredAt });
+        assert.isFalse(yield* repository.removeIfUnchanged(read));
+        assert.deepInclude(Option.getOrThrow(yield* repository.getByEndpoint(endpoint)), changed);
+      }
+
+      yield* repository.upsert(registered);
+      assert.isTrue(yield* repository.removeIfUnchanged(read));
+      assert.isTrue(Option.isNone(yield* repository.getByEndpoint(endpoint)));
+      assert.isFalse(yield* repository.removeIfUnchanged(read));
     }).pipe(Effect.provide(layer)),
   );
 

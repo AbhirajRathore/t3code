@@ -3,6 +3,20 @@ const DEFAULT_TITLE = "T3 Code";
 const ICON_URL = "/icon-192x192.png";
 const OPEN_PATH_MESSAGE = "t3code:open-path";
 
+// WebKit revokes the subscription after a few pushes that show nothing, so it always shows one.
+// Chromium waives that rule while a tab of this origin is visible and desktop Firefox while one is
+// open; Firefox on Android and unknown engines get no waiver. userAgentData is Chromium-only.
+const MAY_SKIP_WHEN_FOCUSED = (() => {
+  const { userAgent, userAgentData } = self.navigator ?? {};
+  const ua = typeof userAgent === "string" ? userAgent : "";
+  // Every iOS browser pushes through WebKit.
+  if (/\b(?:iPhone|iPad|iPod)\b/.test(ua)) return false;
+  const chromium = userAgentData != null && /\b(?:Chrome|Chromium)\//.test(ua);
+  const desktopFirefox =
+    /\bGecko\/\d/.test(ua) && /\bFirefox\//.test(ua) && !/\b(?:Android|Mobile)\b/.test(ua);
+  return chromium || desktopFirefox;
+})();
+
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -40,6 +54,7 @@ function readPayload(event) {
 self.addEventListener("push", (event) => {
   const payload = readPayload(event);
   const notification = readObject(payload.notification);
+  const t3 = readObject(payload.t3);
   const title =
     typeof notification.title === "string" && notification.title.trim() !== ""
       ? notification.title
@@ -47,7 +62,7 @@ self.addEventListener("push", (event) => {
   const options = {
     icon: ICON_URL,
     badge: ICON_URL,
-    data: { path: safePath(readObject(payload.t3).path) },
+    data: { path: safePath(t3.path) },
   };
   if (typeof notification.body === "string") options.body = notification.body;
   if (typeof notification.tag === "string" && notification.tag !== "") {
@@ -55,18 +70,36 @@ self.addEventListener("push", (event) => {
     // Chrome otherwise replaces an earlier alert for the same thread without alerting again.
     options.renotify = true;
   }
-  // WebKit revokes the subscription after a few pushes that show nothing, so always show one.
-  event.waitUntil(
-    self.registration
-      .showNotification(title, options)
-      .catch(() => self.registration.showNotification(DEFAULT_TITLE, { icon: ICON_URL })),
-  );
+  // Settings sends its test from a focused window and has no in-page alert for it.
+  event.waitUntil(notify(title, options, t3.outcome !== "test"));
 });
 
-async function openPath(path) {
+// A focused app window alerts in the page, as it does without push, so a system alert repeats it.
+async function notify(title, options, mayDefer) {
+  if (mayDefer && MAY_SKIP_WHEN_FOCUSED && (await hasFocusedAppWindow())) return;
+  try {
+    await self.registration.showNotification(title, options);
+  } catch {
+    await self.registration.showNotification(DEFAULT_TITLE, { icon: ICON_URL });
+  }
+}
+
+async function hasFocusedAppWindow() {
+  try {
+    const windows = await appWindows();
+    return windows.some(
+      (client) => client.focused === true && client.visibilityState === "visible",
+    );
+  } catch {
+    return false;
+  }
+}
+
+// A same-origin frame inside another page (a document preview, say) neither routes the app nor
+// counts as an open tab of this origin for the browser.
+async function appWindows() {
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  // A same-origin frame inside a page (a document preview, say) does not route the app.
-  const sameOrigin = windows.filter((client) => {
+  return windows.filter((client) => {
     if (client.frameType === "nested") return false;
     try {
       return new URL(client.url).origin === self.location.origin;
@@ -74,6 +107,10 @@ async function openPath(path) {
       return false;
     }
   });
+}
+
+async function openPath(path) {
+  const sameOrigin = await appWindows();
   const client = sameOrigin.find((candidate) => candidate.focused) ?? sameOrigin[0];
   if (!client) {
     await self.clients.openWindow(path);

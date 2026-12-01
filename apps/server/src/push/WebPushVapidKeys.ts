@@ -193,3 +193,23 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(WebPushVapidKeys, make);
+
+/** The key pair, or none when it could not be read or stored. */
+export class WebPushVapidKeysResult extends Context.Service<
+  WebPushVapidKeysResult,
+  Option.Option<WebPushVapidKeys["Service"]>
+>()("t3/push/WebPushVapidKeys/WebPushVapidKeysResult") {}
+
+// An optional feature must not stop the server, so a failed load turns Web Push off. Layers memoize
+// by reference: the environment descriptor and the WebPush service share this one load.
+export const layerResult = Layer.effect(
+  WebPushVapidKeysResult,
+  make.pipe(
+    Effect.asSome,
+    Effect.catch((error) =>
+      Effect.logWarning("Web Push is unavailable: its VAPID key pair could not be loaded.", {
+        error: error.message,
+      }).pipe(Effect.as(Option.none())),
+    ),
+  ),
+);

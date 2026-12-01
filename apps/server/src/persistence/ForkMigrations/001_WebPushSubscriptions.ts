@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+// Earlier builds ran this as upstream migration 121; IF NOT EXISTS lets this ledger adopt their tables.
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 

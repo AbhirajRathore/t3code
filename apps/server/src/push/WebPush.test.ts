@@ -14,6 +14,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+  type WebPushError,
   type WebPushRegisterInput,
 } from "@t3tools/contracts";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
@@ -23,6 +24,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -30,6 +32,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
@@ -70,6 +73,7 @@ const UNAVAILABLE: WebPushSender.WebPushSendOutcome = {
   status: 503,
   retryAfterMs: null,
 };
+const GONE: WebPushSender.WebPushSendOutcome = { _tag: "gone", status: 410 };
 
 function thread(overrides: Partial<AgentAwarenessThread> = {}): AgentAwarenessThread {
   const id = overrides.id ?? THREAD_ID;
@@ -198,7 +202,13 @@ const makeHarness = Effect.fnUntraced(function* (
     [SESSION_B, session(SESSION_B)],
   ]);
   const sent: WebPushSender.WebPushSendInput[] = [];
-  const responses: WebPushSender.WebPushSendOutcome[] = [];
+  // An effect runs while the push is in flight, then answers.
+  const responses: Array<
+    WebPushSender.WebPushSendOutcome | Effect.Effect<WebPushSender.WebPushSendOutcome, WebPushError>
+  > = [];
+  // Runs as a session is read, so a test can change the database mid-check.
+  let onSessionRead: (sessionId: AuthSessionId) => Effect.Effect<void, WebPushError> = () =>
+    Effect.void;
   const sendCalls = yield* Queue.unbounded<void>();
   const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
   const eventPulls = yield* Queue.unbounded<void>();
@@ -215,9 +225,10 @@ const makeHarness = Effect.fnUntraced(function* (
         WebPushSender.WebPushSender,
         WebPushSender.WebPushSender.of({
           send: (input) =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               sent.push(input);
-              return responses.shift() ?? DELIVERED;
+              const response = responses.shift() ?? DELIVERED;
+              return Effect.isEffect(response) ? Effect.orDie(response) : Effect.succeed(response);
             }).pipe(Effect.tap(() => Queue.offer(sendCalls, undefined))),
         }),
       ),
@@ -273,7 +284,10 @@ const makeHarness = Effect.fnUntraced(function* (
       }),
       Layer.mock(AuthSessions.AuthSessionRepository)({
         getById: ({ sessionId }) =>
-          Effect.sync(() => Option.fromUndefinedOr(sessions.get(sessionId))),
+          onSessionRead(sessionId).pipe(
+            Effect.orDie,
+            Effect.andThen(Effect.sync(() => Option.fromUndefinedOr(sessions.get(sessionId)))),
+          ),
       }),
       Layer.mock(ServerSettingsModule.ServerSettingsService)({
         getSettings: Effect.sync(() => settings),
@@ -299,6 +313,9 @@ const makeHarness = Effect.fnUntraced(function* (
     threadReads,
     failingThreads,
     sessions,
+    setOnSessionRead: (hook: typeof onSessionRead) => {
+      onSessionRead = hook;
+    },
     sent,
     responses,
     /** Starts, and returns once the startup sweep has run and both streams are listening. */
@@ -321,6 +338,17 @@ const makeHarness = Effect.fnUntraced(function* (
       .pipe(Effect.map((rows) => rows.map((row) => row.endpoint).toSorted())),
   };
 });
+
+/** Runs `effect` the first time `sessionId` is read, then nothing. */
+const onFirstRead = (sessionId: AuthSessionId, effect: Effect.Effect<void, WebPushError>) => {
+  let pending = true;
+  return (read: AuthSessionId) =>
+    Effect.suspend(() => {
+      if (read !== sessionId || !pending) return Effect.void;
+      pending = false;
+      return effect;
+    });
+};
 
 const errorReason = <A, R>(effect: Effect.Effect<A, { readonly reason: string }, R>) =>
   effect.pipe(
@@ -748,6 +776,71 @@ describe("WebPush notifications", () => {
     }),
   );
 
+  it.effect("keeps an endpoint re-paired to a new session while its old row is checked", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, repository, sessions } = harness;
+      yield* webPush.register(SESSION_A, registration(ENDPOINT_A));
+      harness.threads.set(THREAD_ID, thread());
+      yield* harness.start;
+
+      // The phone re-pairs: SESSION_A ends, and launch sync registers the same endpoint under
+      // SESSION_B while the send still holds the SESSION_A row it listed.
+      sessions.set(SESSION_A, session(SESSION_A, { revokedAt: NOW }));
+      harness.setOnSessionRead(
+        onFirstRead(SESSION_A, webPush.register(SESSION_B, registration(ENDPOINT_A))),
+      );
+      yield* harness.emit(THREAD_ID);
+      yield* webPush.drain;
+
+      expect(harness.sent).toEqual([]);
+      expect(Option.getOrThrow(yield* repository.getByEndpoint(ENDPOINT_A)).authSessionId).toBe(
+        SESSION_B,
+      );
+    }),
+  );
+
+  it.effect("keeps an endpoint re-paired to a new session during the startup sweep", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, repository, sessions } = harness;
+      yield* webPush.register(SESSION_A, registration(ENDPOINT_A));
+      sessions.set(SESSION_A, session(SESSION_A, { revokedAt: NOW }));
+      harness.setOnSessionRead(
+        onFirstRead(SESSION_A, webPush.register(SESSION_B, registration(ENDPOINT_A))),
+      );
+
+      yield* harness.start;
+      expect(Option.getOrThrow(yield* repository.getByEndpoint(ENDPOINT_A)).authSessionId).toBe(
+        SESSION_B,
+      );
+    }),
+  );
+
+  it.effect("keeps an endpoint re-registered with new keys while the old ones were gone", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, repository } = harness;
+      const newKeys = {
+        p256dh: generateVapidKeyPair().publicKey,
+        auth: encodeBase64Url(new Uint8Array(16).fill(1)),
+      };
+      yield* webPush.register(SESSION_A, registration(ENDPOINT_A));
+      harness.threads.set(THREAD_ID, thread());
+      harness.responses.push(
+        webPush
+          .register(SESSION_A, registration(ENDPOINT_A, { keys: newKeys }))
+          .pipe(Effect.as(GONE)),
+      );
+      yield* harness.start;
+
+      yield* harness.emit(THREAD_ID);
+      yield* webPush.drain;
+      expect(harness.sent).toHaveLength(1);
+      expect(Option.getOrThrow(yield* repository.getByEndpoint(ENDPOINT_A))).toMatchObject(newKeys);
+    }),
+  );
+
   it.effect("sweeps undeliverable subscriptions at startup", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -889,6 +982,139 @@ describe("WebPush notifications", () => {
     }),
   );
 
+  it.effect("drops a retry once the device can no longer receive it", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, sessions, sent } = harness;
+      yield* webPush.register(SESSION_A, registration(ENDPOINT_A));
+      harness.threads.set(THREAD_ID, thread());
+      harness.responses.push(UNAVAILABLE);
+      yield* harness.start;
+
+      yield* harness.emit(THREAD_ID);
+      yield* harness.nextSend;
+      sessions.set(SESSION_A, session(SESSION_A, { revokedAt: NOW }));
+      yield* TestClock.adjust("2 seconds");
+      yield* webPush.drain;
+
+      expect(sent).toHaveLength(1);
+      expect(yield* harness.endpoints).toEqual([]);
+    }),
+  );
+
+  it.effect("drops a retry once the thread has a newer outcome under the same tag", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, sent } = harness;
+      yield* webPush.register(SESSION_A, registration(ENDPOINT_A));
+      harness.threads.set(
+        THREAD_ID,
+        thread({
+          status: "waiting",
+          activityRunStatus: "waiting",
+          latestRunCompletedAt: null,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("request-1"),
+            kind: "command",
+            createdAt: NOW,
+          },
+        }),
+      );
+      harness.responses.push(UNAVAILABLE);
+      yield* harness.start;
+
+      yield* harness.emit(THREAD_ID);
+      yield* harness.nextSend;
+      // Answered in the app, then the run failed while the approval push waited to retry.
+      harness.threads.set(THREAD_ID, thread({ latestRunId: RunId.make("run-2") }));
+      yield* harness.emit(THREAD_ID);
+      yield* harness.nextSend;
+      yield* TestClock.adjust("2 seconds");
+      yield* webPush.drain;
+
+      expect(sent.map((input) => input.payload)).toMatchObject([
+        { t3: { outcome: "approval" } },
+        { t3: { outcome: "failed" } },
+      ]);
+      expect(sent).toHaveLength(2);
+    }),
+  );
+
+  it.effect("keeps an older alert that waited for a delivery slot behind a newer one", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, sent } = harness;
+      const devices = [1, 2, 3, 4, 5].map((n) => `https://web.push.apple.com/device-${n}`);
+      for (const endpoint of devices) {
+        yield* webPush.register(SESSION_A, registration(endpoint));
+      }
+      harness.threads.set(
+        THREAD_ID,
+        thread({
+          status: "waiting",
+          activityRunStatus: "waiting",
+          latestRunCompletedAt: null,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("request-1"),
+            kind: "command",
+            createdAt: NOW,
+          },
+        }),
+      );
+      // Four devices hold every delivery slot while they wait to retry; the fifth waits for one.
+      harness.responses.push(UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE);
+      yield* harness.start;
+
+      yield* harness.emit(THREAD_ID);
+      for (let n = 0; n < 4; n += 1) yield* harness.nextSend;
+      harness.threads.set(THREAD_ID, thread({ latestRunId: RunId.make("run-2") }));
+      yield* harness.emit(THREAD_ID);
+      for (let n = 0; n < 5; n += 1) yield* harness.nextSend;
+      yield* TestClock.adjust("2 seconds");
+      yield* webPush.drain;
+
+      const outcomes = sent.map(
+        (input) => (input.payload as { t3: { outcome: string } }).t3.outcome,
+      );
+      expect(outcomes).toEqual([...Array(4).fill("approval"), ...Array(5).fill("failed")]);
+    }),
+  );
+
+  it.effect("drops a subagent's retry once its top-level thread has a newer alert", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const { webPush, sent } = harness;
+      yield* webPush.register(SESSION_A, registration(ENDPOINT_A));
+      harness.threads.set(
+        PARENT_ID,
+        thread({ id: PARENT_ID, title: "Ship the release", status: "running" }),
+      );
+      const child = subagent("child", PARENT_ID, {
+        id: RuntimeRequestId.make("child-request"),
+        kind: "command",
+        createdAt: NOW,
+      });
+      harness.threads.set(child.id, child);
+      harness.responses.push(UNAVAILABLE);
+      yield* harness.start;
+
+      yield* harness.emit(child.id);
+      yield* harness.nextSend;
+      // The parent fails while the subagent's approval waits to retry under the parent's tag.
+      harness.threads.set(PARENT_ID, thread({ id: PARENT_ID, title: "Ship the release" }));
+      yield* harness.emit(PARENT_ID);
+      yield* harness.nextSend;
+      yield* TestClock.adjust("2 seconds");
+      yield* webPush.drain;
+
+      expect(sent.map((input) => input.payload)).toMatchObject([
+        { t3: { outcome: "approval", path: "/local/parent" } },
+        { t3: { outcome: "failed", path: "/local/parent" } },
+      ]);
+      expect(sent).toHaveLength(2);
+    }),
+  );
+
   it.effect("notifies a waiting subagent's top-level thread once per request", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -987,6 +1213,60 @@ describe("WebPush notifications", () => {
           t3: { outcome: "failed", path: "/local/thread-1" },
         },
       ]);
+    }),
+  );
+});
+
+describe("WebPush.layer", () => {
+  const secretStore = (get: ServerSecretStore.ServerSecretStore["Service"]["get"]) =>
+    Layer.succeed(
+      ServerSecretStore.ServerSecretStore,
+      ServerSecretStore.ServerSecretStore.of({
+        get,
+        set: () => Effect.void,
+        create: () => Effect.void,
+        getOrCreateRandom: () => Effect.die("unused"),
+        remove: () => Effect.die("unused"),
+      }),
+    );
+  const unreadable = secretStore((name) =>
+    Effect.fail(new ServerSecretStore.SecretStoreReadError({ resource: name, cause: "disk" })),
+  );
+  // The fallback must not touch the services a running notifier needs.
+  const getConfig = (secrets: Layer.Layer<ServerSecretStore.ServerSecretStore>) =>
+    Effect.flatMap(WebPush.WebPush, (webPush) => webPush.getConfig).pipe(
+      Effect.provide(
+        WebPush.layer.pipe(
+          Layer.provide(secrets),
+          Layer.provide(Layer.orDie(SqlitePersistence.layerMemory)),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(ThreadManagement.ThreadManagementService)({}),
+              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+              Layer.mock(SessionStore.SessionStore)({
+                cookieName: "web-push-test",
+                legacyCookieName: undefined,
+              }),
+              Layer.mock(AuthSessions.AuthSessionRepository)({}),
+              Layer.mock(ServerSettingsModule.ServerSettingsService)({}),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  it.effect("serves the loaded VAPID key", () =>
+    Effect.gen(function* () {
+      const config = yield* getConfig(secretStore(() => Effect.succeedNone));
+      expect(config.vapidPublicKey).toMatch(/^[\w-]{87}$/u);
+    }),
+  );
+
+  it.effect("refuses every RPC when the key pair cannot be read", () =>
+    Effect.gen(function* () {
+      expect(yield* errorReason(getConfig(unreadable))).toBe("unavailable");
     }),
   );
 });

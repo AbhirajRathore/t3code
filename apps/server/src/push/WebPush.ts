@@ -166,8 +166,11 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  const removeSubscription = (endpoint: string) =>
-    repository.removeByEndpoint(endpoint).pipe(Effect.andThen(refreshSubscriptionCount));
+  // Every caller acts on a row it read earlier; a re-registration since then must survive.
+  const removeSubscription = (subscription: WebPushSubscriptions.WebPushSubscriptionRecord) =>
+    repository
+      .removeIfUnchanged(subscription)
+      .pipe(Effect.flatMap((removed) => (removed ? refreshSubscriptionCount : Effect.void)));
 
   /** The session must still read threads, and the browser must hold the current VAPID key. */
   const isDeliverable = Effect.fnUntraced(function* (
@@ -184,20 +187,32 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  // The newest alert per tag. Alerts for one thread, its subagents included, share a tag, and a
+  // later push under it replaces the earlier one on the lock screen, so an older alert still
+  // waiting for a slot or a retry must not go out after a newer one.
+  let alertSequence = 0;
+  const latestAlertByTag = new Map<string, number>();
+
   const sendWithRetries = Effect.fnUntraced(function* (
     subscription: WebPushSubscriptions.WebPushSubscriptionRecord,
     payload: unknown,
     topic: string,
+    sequence: number,
   ) {
     const { endpoint } = subscription;
     const host = hostOf(endpoint);
     for (let retry = 0; ; retry += 1) {
+      // Re-checked before every attempt, retries included: a revoked device or a rotated key must
+      // stop receiving at once.
+      if (!(yield* isDeliverable(subscription))) return yield* removeSubscription(subscription);
+      // Checked last, with no wait before the send, so a newer alert cannot slip in between.
+      if (latestAlertByTag.get(topic) !== sequence) return;
       const outcome = yield* sender.send({ subscription, payload, topic });
       switch (outcome._tag) {
         case "delivered":
           return yield* repository.markSuccess({ endpoint, at: yield* DateTime.now });
         case "gone":
-          return yield* removeSubscription(endpoint);
+          return yield* removeSubscription(subscription);
         case "rejected":
           yield* Effect.logWarning("Web Push notification rejected", {
             host,
@@ -224,12 +239,8 @@ export const make = Effect.gen(function* () {
     subscription: WebPushSubscriptions.WebPushSubscriptionRecord,
     notification: WebPushNotification,
     target: { readonly path: string; readonly tag: string },
+    sequence: number,
   ) {
-    // Re-checked per send: a revoked device or a rotated key must stop receiving at once.
-    if (!(yield* isDeliverable(subscription))) {
-      yield* removeSubscription(subscription.endpoint);
-      return;
-    }
     const payload = buildWebPushPayload({
       outcome: notification.outcome,
       threadTitle: notification.threadTitle,
@@ -238,7 +249,7 @@ export const make = Effect.gen(function* () {
       titles: subscription.titles,
       appOrigin: subscription.appOrigin,
     });
-    yield* sendWithRetries(subscription, payload, target.tag);
+    yield* sendWithRetries(subscription, payload, target.tag, sequence);
   });
 
   // Like the app's own alerts, a thread the tag filter hides stays off the lock screen.
@@ -278,17 +289,23 @@ export const make = Effect.gen(function* () {
       key: notification.key,
       at: yield* DateTime.now,
     });
-    if (hidden) return;
-    const subscriptions = yield* repository.listAll();
-    if (subscriptions.length === 0) return;
     const target = webPushThreadTarget(
       yield* serverEnvironment.getEnvironmentId,
       notification.threadId,
     );
+    // Taken before the hidden check, so a hidden outcome also stops older alerts for the thread.
+    const sequence = ++alertSequence;
+    latestAlertByTag.set(target.tag, sequence);
+    const settle = Effect.sync(() => {
+      if (latestAlertByTag.get(target.tag) === sequence) latestAlertByTag.delete(target.tag);
+    });
+    if (hidden) return yield* settle;
+    const subscriptions = yield* repository.listAll();
+    if (subscriptions.length === 0) return yield* settle;
     yield* Effect.forEach(
       subscriptions,
       (subscription) =>
-        deliver(subscription, notification, target).pipe(
+        deliver(subscription, notification, target, sequence).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Web Push delivery failed", {
               host: hostOf(subscription.endpoint),
@@ -298,6 +315,7 @@ export const make = Effect.gen(function* () {
         ),
       { concurrency: DELIVERY_CONCURRENCY, discard: true },
     ).pipe(
+      Effect.ensuring(settle),
       // Retries can wait a minute; the worker moves on to other threads meanwhile.
       FiberSet.run(deliveries),
     );
@@ -438,7 +456,7 @@ export const make = Effect.gen(function* () {
     let removed = 0;
     for (const subscription of yield* repository.listAll()) {
       if (yield* isDeliverable(subscription)) continue;
-      if (yield* repository.removeByEndpoint(subscription.endpoint)) removed += 1;
+      if (yield* repository.removeIfUnchanged(subscription)) removed += 1;
     }
     if (removed > 0) {
       yield* Effect.logInfo("Removed undeliverable Web Push subscriptions", { removed });
@@ -497,11 +515,11 @@ export const make = Effect.gen(function* () {
     sessionId: AuthSessionId,
     input: WebPushUnregisterInput,
   ) {
-    if (Option.isNone(yield* getOwnSubscription(sessionId, input.endpoint))) return;
-    yield* repository
-      .removeByEndpoint(input.endpoint)
+    // One conditional delete, so a session that took the endpoint over meanwhile keeps it.
+    const removed = yield* repository
+      .removeOwned({ endpoint: input.endpoint, authSessionId: sessionId })
       .pipe(Effect.catch(storageError("Could not remove the push subscription.")));
-    yield* refreshSubscriptionCount;
+    if (removed) yield* refreshSubscriptionCount;
   });
 
   const sendTest = Effect.fn("WebPush.sendTest")(function* (
@@ -534,7 +552,7 @@ export const make = Effect.gen(function* () {
       outcome._tag === "delivered"
         ? repository.markSuccess({ endpoint, at })
         : outcome._tag === "gone"
-          ? removeSubscription(endpoint)
+          ? removeSubscription(subscription.value)
           : repository.markFailure({ endpoint, at })
     ).pipe(
       // The push already went out; its bookkeeping failing must not hide the result.
@@ -601,16 +619,23 @@ const unavailableService = WebPush.of({
   drain: Effect.void,
 });
 
-export const layer = Layer.effect(WebPush, make).pipe(
-  Layer.provide(WebPushSender.layer),
-  Layer.provide(Layer.merge(WebPushVapidKeys.layer, WebPushSubscriptions.layer)),
-  // An optional feature must not stop the server when its key pair cannot be read or stored.
-  Layer.catch((error) =>
-    Layer.effect(
-      WebPush,
-      Effect.logWarning("Web Push is unavailable: its VAPID key pair could not be loaded.", {
-        error: error.message,
-      }).pipe(Effect.as(unavailableService)),
-    ),
+// Runs on the same memoized key load the environment descriptor advertises Web Push from, so a
+// client never sees the capability while every RPC answers unavailable.
+export const layer = Layer.unwrap(
+  Effect.map(
+    WebPushVapidKeys.WebPushVapidKeysResult,
+    Option.match({
+      onNone: () => Layer.succeed(WebPush, unavailableService),
+      onSome: (keys) =>
+        Layer.effect(WebPush, make).pipe(
+          Layer.provide(WebPushSender.layer),
+          Layer.provide(
+            Layer.merge(
+              Layer.succeed(WebPushVapidKeys.WebPushVapidKeys, keys),
+              WebPushSubscriptions.layer,
+            ),
+          ),
+        ),
+    }),
   ),
-);
+).pipe(Layer.provide(WebPushVapidKeys.layerResult));

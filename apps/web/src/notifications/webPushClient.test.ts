@@ -365,7 +365,9 @@ describe("isWebPushDeliveringHere", () => {
     await client.syncWebPushSubscription({ vapidPublicKey: VAPID_PUBLIC_KEY, register });
     expect(client.isWebPushDeliveringHere()).toBe(false);
 
+    // A retry that lands holds it again.
     await client.syncWebPushSubscription({ vapidPublicKey: VAPID_PUBLIC_KEY, register });
+    expect(client.isWebPushDeliveringHere()).toBe(true);
     // The server reported the subscription gone.
     client.forgetWebPushRegistration();
     expect(client.isWebPushActiveOnThisDevice()).toBe(true);

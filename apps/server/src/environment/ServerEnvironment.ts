@@ -24,6 +24,7 @@ import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as WebPushVapidKeys from "../push/WebPushVapidKeys.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
@@ -211,6 +212,8 @@ export const make = Effect.gen(function* () {
     serverConfig.desktopTelemetryControlFd !== undefined;
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
+  // The WebPush service runs on this same load; without keys every webPush RPC is refused.
+  const webPush = Option.isSome(yield* WebPushVapidKeys.WebPushVapidKeysResult);
   const descriptor: ExecutionEnvironmentDescriptor = {
     environmentId,
     label,
@@ -237,7 +240,7 @@ export const make = Effect.gen(function* () {
       linkedThreadRefreshes: true,
       issueLinkedThreads: true,
       issueTrackerAccounts: true,
-      webPush: true,
+      webPush,
       sideChats: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,
@@ -365,4 +368,5 @@ export const layerIdentity = Layer.effect(ServerEnvironmentIdentity, makeIdentit
 export const layer = Layer.effect(ServerEnvironment, make).pipe(
   Layer.provideMerge(layerIdentity),
   Layer.provide(ProcessRunner.layer),
+  Layer.provide(WebPushVapidKeys.layerResult),
 );

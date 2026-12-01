@@ -87,6 +87,7 @@ const REGISTER_INPUT: WebPushRegisterInput = {
   keys: { p256dh: "p256dh-key", auth: "auth" },
 };
 const PUSH_SERVER = { environment: { capabilities: { webPush: true } } };
+const OFFLINE: WebPushSyncResult = { _tag: "failed", message: "offline" };
 
 let registry: AtomRegistry.AtomRegistry;
 let serviceWorker: EventTarget;
@@ -113,12 +114,22 @@ function nextSync(): Promise<WebPushSyncInput> {
   return called.promise;
 }
 
+/** Lets started renewals finish without moving the fake clock. */
+function settle(): Promise<unknown> {
+  return vi.advanceTimersByTimeAsync(0);
+}
+
+function renewedKeys(): Array<string> {
+  return client.sync.mock.calls.map(([input]) => input.vapidPublicKey);
+}
+
 function tap(data: unknown) {
   serviceWorker.dispatchEvent(new MessageEvent("message", { data }));
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  // Also drops queued one-off results and restores each mock's own implementation.
+  vi.resetAllMocks();
   registry = AtomRegistry.make();
   state.active = true;
   state.locale = "en";
@@ -132,6 +143,8 @@ afterEach(() => {
   stop();
   stop = () => {};
   registry.dispose();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -204,6 +217,147 @@ describe("startWebPushSync", () => {
     registry.set(atoms.canRegister(ONE), true);
     expect((await synced).vapidPublicKey).toBe("key-a");
     expect(state.configRequests).toContainEqual({ environmentId: ONE, input: {} });
+  });
+
+  it("retries a failed renewal until it lands, then renews that key no more", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    client.sync.mockResolvedValueOnce(OFFLINE).mockResolvedValueOnce(OFFLINE);
+    start();
+    serve(ONE, "key-a");
+    await settle();
+    expect(client.sync).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(
+      "Could not renew this device's push subscription.",
+      "offline",
+    );
+
+    // The same key arriving again while a retry waits does not renew early.
+    serve(ONE, "key-a");
+    await settle();
+    expect(client.sync).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersToNextTimerAsync();
+    expect(client.sync).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersToNextTimerAsync();
+    expect(client.sync).toHaveBeenCalledTimes(3);
+
+    serve(ONE, "key-a");
+    await vi.runAllTimersAsync();
+    expect(renewedKeys()).toEqual(["key-a", "key-a", "key-a"]);
+  });
+
+  it("stops retrying after a few failures until the server key arrives again", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    client.sync.mockResolvedValue(OFFLINE);
+    start();
+    serve(ONE, "key-a");
+    await vi.runAllTimersAsync();
+    const attempts = client.sync.mock.calls.length;
+    expect(attempts).toBeGreaterThan(2);
+    expect(attempts).toBeLessThan(10);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    expect(client.sync).toHaveBeenCalledTimes(attempts);
+
+    // A reconnect sends the config again, which starts another round.
+    client.sync.mockResolvedValue({ _tag: "synced" });
+    serve(ONE, "key-a");
+    await settle();
+    expect(client.sync).toHaveBeenCalledTimes(attempts + 1);
+  });
+
+  it("starts another round when the server key arrives during the last attempt", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    client.sync.mockResolvedValue(OFFLINE);
+    start();
+    serve(ONE, "key-a");
+    await vi.runAllTimersAsync();
+    const attempts = client.sync.mock.calls.length;
+
+    // Same budget again, but a reconnect lands while the last attempt is still running.
+    client.sync.mockClear();
+    const last = Promise.withResolvers<WebPushSyncResult>();
+    let calls = 0;
+    client.sync.mockImplementation(() => {
+      calls += 1;
+      return calls === attempts ? last.promise : Promise.resolve(OFFLINE);
+    });
+    serve(ONE, "key-b");
+    for (let n = 1; n < attempts; n += 1) await vi.advanceTimersToNextTimerAsync();
+    await settle();
+    expect(client.sync).toHaveBeenCalledTimes(attempts);
+    serve(ONE, "key-b");
+    last.resolve(OFFLINE);
+    await settle();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(client.sync).toHaveBeenCalledTimes(attempts + 1);
+  });
+
+  it("runs one renewal at a time and then renews the newest key", async () => {
+    vi.useFakeTimers();
+    const running = Promise.withResolvers<WebPushSyncResult>();
+    client.sync.mockReturnValueOnce(running.promise);
+    start();
+    serve(ONE, "key-a");
+    await settle();
+    expect(client.sync).toHaveBeenCalledOnce();
+
+    // The session briefly loses the right to register, then the key rotates, mid-renewal.
+    registry.set(atoms.canRegister(ONE), false);
+    registry.set(atoms.canRegister(ONE), true);
+    serve(ONE, "key-b");
+    await settle();
+    expect(client.sync).toHaveBeenCalledOnce();
+
+    running.resolve({ _tag: "synced" });
+    await vi.runAllTimersAsync();
+    expect(renewedKeys()).toEqual(["key-a", "key-b"]);
+  });
+
+  it("drops a pending retry once the target changes", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    client.sync.mockResolvedValueOnce(OFFLINE).mockResolvedValueOnce(OFFLINE);
+    start();
+    serve(ONE, "key-a");
+    await settle();
+
+    // Losing the right to register leaves nothing to retry.
+    registry.set(atoms.canRegister(ONE), false);
+    await vi.runAllTimersAsync();
+    expect(renewedKeys()).toEqual(["key-a"]);
+
+    // Getting it back renews at once, and a rotated key does not wait for the old key's retry.
+    registry.set(atoms.canRegister(ONE), true);
+    await settle();
+    serve(ONE, "key-b");
+    await settle();
+    expect(renewedKeys()).toEqual(["key-a", "key-a", "key-b"]);
+    await vi.runAllTimersAsync();
+    expect(renewedKeys()).toEqual(["key-a", "key-a", "key-b"]);
+  });
+
+  it("renews with the titles at hand when the UI language fails to load", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unavailable = new Error("The catalog did not load.");
+    client.whenLocaleReady.mockRejectedValueOnce(unavailable);
+    start();
+    serve(ONE, "key-a");
+    await settle();
+
+    expect(warn).toHaveBeenCalledWith(
+      "Could not load the UI language for push notification titles.",
+      unavailable,
+    );
+    expect(client.sync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        vapidPublicKey: "key-a",
+        titles: expect.objectContaining({ completed: "en:Thread completed" }),
+      }),
+    );
   });
 
   it("does not ask for the push key on a device that has not turned push on", () => {

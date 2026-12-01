@@ -62,6 +62,22 @@ export const SetThreadNotificationKeyInput = Schema.Struct({
 });
 export type SetThreadNotificationKeyInput = typeof SetThreadNotificationKeyInput.Type;
 
+/** The fields a delete re-checks, so a registration that changed since it was read is kept. */
+export const WebPushSubscriptionMatch = Schema.Struct({
+  endpoint: Schema.String,
+  authSessionId: AuthSessionId,
+  vapidPublicKey: Schema.String,
+  p256dh: Schema.String,
+  auth: Schema.String,
+});
+export type WebPushSubscriptionMatch = typeof WebPushSubscriptionMatch.Type;
+
+export const OwnedWebPushSubscriptionInput = Schema.Struct({
+  endpoint: Schema.String,
+  authSessionId: AuthSessionId,
+});
+export type OwnedWebPushSubscriptionInput = typeof OwnedWebPushSubscriptionInput.Type;
+
 const EndpointInput = Schema.Struct({ endpoint: Schema.String });
 const EndpointRow = Schema.Struct({ endpoint: Schema.String });
 const ThreadIdInput = Schema.Struct({ threadId: ThreadId });
@@ -114,9 +130,16 @@ export class WebPushSubscriptionRepository extends Context.Service<
       Option.Option<WebPushSubscriptionRecord>,
       WebPushSubscriptionRepositoryError
     >;
-    /** False when no subscription had this endpoint. */
-    readonly removeByEndpoint: (
-      endpoint: string,
+    /**
+     * Removes the row only while it still has every value in `match`: a re-registration since it
+     * was read (a new session, VAPID key or browser keys) is kept. False when nothing matched.
+     */
+    readonly removeIfUnchanged: (
+      match: WebPushSubscriptionMatch,
+    ) => Effect.Effect<boolean, WebPushSubscriptionRepositoryError>;
+    /** Removes the row only while `authSessionId` holds it. False when nothing matched. */
+    readonly removeOwned: (
+      input: OwnedWebPushSubscriptionInput,
     ) => Effect.Effect<boolean, WebPushSubscriptionRepositoryError>;
     /** Returns how many subscriptions were removed. */
     readonly removeBySessionIds: (
@@ -211,13 +234,28 @@ export const make = Effect.gen(function* () {
     execute: ({ endpoint }) => sql`${selectSubscriptions} WHERE endpoint = ${endpoint}`,
   });
 
-  const removeRowsByEndpoint = SqlSchema.findAll({
-    Request: EndpointInput,
+  const removeUnchangedRows = SqlSchema.findAll({
+    Request: WebPushSubscriptionMatch,
     Result: EndpointRow,
-    execute: ({ endpoint }) =>
+    execute: (match) =>
       sql`
         DELETE FROM web_push_subscriptions
-        WHERE endpoint = ${endpoint}
+        WHERE endpoint = ${match.endpoint}
+          AND auth_session_id = ${match.authSessionId}
+          AND vapid_public_key = ${match.vapidPublicKey}
+          AND p256dh = ${match.p256dh}
+          AND auth = ${match.auth}
+        RETURNING endpoint AS "endpoint"
+      `,
+  });
+
+  const removeOwnedRows = SqlSchema.findAll({
+    Request: OwnedWebPushSubscriptionInput,
+    Result: EndpointRow,
+    execute: ({ endpoint, authSessionId }) =>
+      sql`
+        DELETE FROM web_push_subscriptions
+        WHERE endpoint = ${endpoint} AND auth_session_id = ${authSessionId}
         RETURNING endpoint AS "endpoint"
       `,
   });
@@ -299,12 +337,18 @@ export const make = Effect.gen(function* () {
       Effect.mapError(toRepositoryError("getByEndpoint", "decodeRows")),
     );
 
-  const removeByEndpoint: WebPushSubscriptionRepository["Service"]["removeByEndpoint"] = (
-    endpoint,
+  const removeIfUnchanged: WebPushSubscriptionRepository["Service"]["removeIfUnchanged"] = (
+    match,
   ) =>
-    removeRowsByEndpoint({ endpoint }).pipe(
+    removeUnchangedRows(match).pipe(
       Effect.map((rows) => rows.length > 0),
-      Effect.mapError(toRepositoryError("removeByEndpoint", "decodeRows")),
+      Effect.mapError(toRepositoryError("removeIfUnchanged", "decodeRows")),
+    );
+
+  const removeOwned: WebPushSubscriptionRepository["Service"]["removeOwned"] = (input) =>
+    removeOwnedRows(input).pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(toRepositoryError("removeOwned", "decodeRows")),
     );
 
   const removeBySessionIds: WebPushSubscriptionRepository["Service"]["removeBySessionIds"] = (
@@ -348,7 +392,8 @@ export const make = Effect.gen(function* () {
     upsert,
     listAll,
     getByEndpoint,
-    removeByEndpoint,
+    removeIfUnchanged,
+    removeOwned,
     removeBySessionIds,
     markSuccess,
     markFailure,

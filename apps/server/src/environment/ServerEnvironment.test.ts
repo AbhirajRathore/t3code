@@ -23,6 +23,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
+import * as WebPushVapidKeys from "../push/WebPushVapidKeys.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
 const layerServerEnvironment = (baseDir: string) =>
@@ -328,6 +329,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       expect(second.capabilities.projectProviderInstanceOverrides).toBe(true);
       expect(second.capabilities.webPush).toBe(true);
       expect(second.capabilities.agentActivityPublishing).toBe(false);
+    }),
+  );
+
+  it.effect("advertises Web Push only when the key pair the WebPush service runs on loads", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-server-environment-web-push-test-",
+      });
+      // Only the first read fails, so a second, separate load would disagree with the first.
+      let vapidReads = 0;
+      const layerFlakySecretStore = Layer.succeed(
+        ServerSecretStore.ServerSecretStore,
+        ServerSecretStore.ServerSecretStore.of({
+          get: (name) => {
+            if (name !== "web-push-vapid-p256-key-pair") return Effect.succeedNone;
+            return ++vapidReads === 1
+              ? Effect.fail(
+                  new ServerSecretStore.SecretStoreReadError({ resource: name, cause: "disk" }),
+                )
+              : Effect.succeedNone;
+          },
+          set: () => Effect.void,
+          create: () => Effect.void,
+          getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
+          remove: () => Effect.void,
+        }),
+      );
+
+      const [descriptor, keys] = yield* Effect.all([
+        Effect.flatMap(
+          ServerEnvironment.ServerEnvironment,
+          (environment) => environment.getDescriptor,
+        ),
+        WebPushVapidKeys.WebPushVapidKeysResult,
+      ]).pipe(
+        Effect.provide(
+          // WebPush.layer builds from this same memoized result.
+          Layer.mergeAll(ServerEnvironment.layer, WebPushVapidKeys.layerResult).pipe(
+            Layer.provide(layerFlakySecretStore),
+            Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+            // A developer's own T3CODE_WEB_PUSH_* keys would skip the store read.
+            Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+          ),
+        ),
+      );
+
+      expect(descriptor.capabilities.webPush).toBe(false);
+      expect(Option.isNone(keys)).toBe(true);
+      expect(vapidReads).toBe(1);
     }),
   );
 
